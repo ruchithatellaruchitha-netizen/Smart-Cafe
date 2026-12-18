@@ -1,0 +1,202 @@
+/* Smart Campus Cafeteria - Responsive Styles for 375 CSS-pixel viewport */
+
+/* Ensure the page fits at mobile width */
+@viewport {
+  width: device-width;
+  zoom: 1;
+}
+
+/* Base styles for 375px viewport */
+@media (max-width: 375px) {
+  .status-page {
+    padding: 1rem;
+    max-width: 375px;
+    margin: 0 auto;
+  }
+
+  .navbar {
+    padding: 0.5rem 1rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: #f8f9fa;
+    margin-bottom: 1rem;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .navbar-title {
+    font-size: 1.25rem;
+    font-weight: 600;
+  }
+
+  .navbar-link,
+  .navbar-user {
+    font-size: 0.875rem;
+  }
+
+  .content {
+    max-width: 375px;
+    margin: 0 auto;
+  }
+
+  .signal-card {
+    background: white;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 1rem;
+    margin-bottom: 0.75rem;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  }
+
+  .signal-card h3 {
+    font-size: 0.875rem;
+    font-weight: 500;
+    margin-bottom: 0.5rem;
+    color: #4a5568;
+  }
+
+  .signal-card p {
+    font-size: 1rem;
+    margin: 0;
+    color: #2d3748;
+  }
+
+  .signal-card small {
+    display: block;
+    font-size: 0.75rem;
+    color: #718096;
+    margin-top: 0.25rem;
+  }
+
+  .closed-banner {
+    background: #e53e3e;
+    color: white;
+    padding: 0.5rem 1rem;
+    border-radius: 8px;
+    margin-bottom: 1rem;
+    text-align: center;
+    font-weight: 500;
+  }
+
+  .status-error {
+    background: #fecaca;
+    border: 1px solid #fca5a5;
+    border-radius: 8px;
+    padding: 1rem;
+    margin-bottom: 1rem;
+    color: #991b1b;
+  }
+
+  .status-loading {
+    padding: 2rem;
+    text-align: center;
+    color: #718096;
+  }
+
+  .retry-button {
+    margin-top: 0.5rem;
+    padding: 0.5rem 1rem;
+    background: #3182ce;
+    color: white;
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 0.875rem;
+  }
+
+  .retry-button:hover {
+    background: #2c5aa0;
+  }
+
+  .error {
+    color: #991b1b;
+    font-size: 0.875rem;
+    margin-top: 0.25rem;
+  }
+
+  .navbar-user {
+    display: none;
+  }
+
+  /* Hide auth-required screens on student viewport */
+  .auth-screen {
+    display: none;
+    background: #f8f9fa;
+    padding: 2rem;
+    border-radius: 8px;
+    max-width: 375px;
+    margin: 0 auto;
+  }
+
+  .staff-page,
+  .observer-page {
+    padding: 1rem;
+    max-width: 375px;
+    margin: 0 auto;
+  }
+
+  .control-panel {
+    background: #fafafa;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 1rem;
+    margin-bottom: 0.75rem;
+  }
+
+  .control-button {
+    width: 100%;
+    padding: 0.5rem;
+    background: #3182ce;
+    color: white;
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 0.875rem;
+    margin-top: 0.25rem;
+  }
+
+  .control-button.danger {
+    background: #e53e3e;
+  }
+
+  .logout-button {
+    width: 100%;
+    padding: 0.5rem;
+    background: #718096;
+    color: white;
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 0.875rem;
+    margin-top: 0.5rem;
+  }
+
+  ul {
+    padding-left: 1rem;
+    margin: 0.5rem 0;
+  }
+
+  li {
+    font-size: 0.875rem;
+    color: #2d3748;
+    margin-bottom: 0.25rem;
+  }
+}
+
+/* Larger screens can still use the same layout, just less constrained */
+@media (min-width: 376px) {
+  .status-page,
+  .content {
+    max-width: 100%;
+    padding: 1rem 2rem;
+  }
+
+  .navbar {
+    padding: 0.5rem 2rem;
+  }
+
+  .signal-card {
+    padding: 1.25rem;
+  }
+}
