@@ -1,0 +1,53 @@
+services:
+  db:
+    image: docker.io/library/mysql:8.4
+    environment:
+      MYSQL_DATABASE: smart_cafeteria
+      MYSQL_USER: cafeteria
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p$$MYSQL_ROOT_PASSWORD"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  db-init:
+    image: localhost/smart-cafe-backend:dev
+    build:
+      context: ./backend
+      dockerfile: Containerfile
+    command: ["python", "-m", "app.init_db"]
+    environment:
+      DATABASE_URL: mysql+pymysql://cafeteria:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@db:3306/smart_cafeteria
+    depends_on:
+      db:
+        condition: service_healthy
+
+  backend:
+    image: localhost/smart-cafe-backend:dev
+    build:
+      context: ./backend
+      dockerfile: Containerfile
+    environment:
+      DATABASE_URL: mysql+pymysql://cafeteria:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@db:3306/smart_cafeteria
+      CAFETERIA_TZ: ${CAFETERIA_TZ:-UTC}
+      DEMO_MODE: "1"
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+
+  frontend:
+    image: localhost/smart-cafe-frontend:dev
+    build:
+      context: ./frontend
+      dockerfile: Containerfile
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    depends_on:
+      - backend
+
+volumes:
+  mysql_data:

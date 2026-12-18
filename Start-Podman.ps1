@@ -1,0 +1,77 @@
+param(
+    [int]$Port = 8080,
+    [string]$DbPassword = 'local-demo-password',
+    [string]$RootPassword = 'local-demo-root-password'
+)
+
+$ErrorActionPreference = 'Stop'
+$network = 'smart-cafe-local'
+$volume = 'smart-cafe-mysql'
+$db = 'smart-cafe-db'
+$api = 'smart-cafe-api'
+$web = 'smart-cafe-web'
+
+function Assert-Podman {
+    if ($LASTEXITCODE -ne 0) { throw 'Podman command failed. See output above.' }
+}
+
+podman info --format '{{.Host.OS}}' | Out-Null
+Assert-Podman
+
+$existing = @(podman ps -a --format '{{.Names}}')
+Assert-Podman
+if ($existing -contains $db -or $existing -contains $api -or $existing -contains $web) {
+    throw 'Smart Cafe containers already exist. Run ./Stop-Podman.ps1 first.'
+}
+
+$networks = @(podman network ls --format '{{.Name}}')
+Assert-Podman
+if ($networks -notcontains $network) {
+    podman network create $network | Out-Null
+    Assert-Podman
+}
+
+$volumes = @(podman volume ls --format '{{.Name}}')
+Assert-Podman
+if ($volumes -notcontains $volume) {
+    podman volume create $volume | Out-Null
+    Assert-Podman
+}
+
+podman build -t localhost/smart-cafe-backend:dev -f backend/Containerfile backend
+Assert-Podman
+podman build -t localhost/smart-cafe-frontend:dev -f frontend/Containerfile frontend
+Assert-Podman
+
+podman run -d --name $db --network $network --network-alias db -v "${volume}:/var/lib/mysql" `
+    -e MYSQL_DATABASE=smart_cafeteria -e MYSQL_USER=cafeteria `
+    -e "MYSQL_PASSWORD=$DbPassword" -e "MYSQL_ROOT_PASSWORD=$RootPassword" `
+    docker.io/library/mysql:8.4 | Out-Null
+Assert-Podman
+
+$ready = $false
+for ($i = 0; $i -lt 60; $i++) {
+    podman exec -e "MYSQL_PWD=$RootPassword" $db mysqladmin ping --silent -h 127.0.0.1 -u root | Out-Null
+    if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+    Start-Sleep -Seconds 2
+}
+if (-not $ready) { throw 'MySQL did not become ready. Run podman logs smart-cafe-db.' }
+
+$databaseUrl = "mysql+pymysql://cafeteria:${DbPassword}@db:3306/smart_cafeteria"
+podman run --rm --network $network -e "DATABASE_URL=$databaseUrl" `
+    localhost/smart-cafe-backend:dev python -m app.init_db
+Assert-Podman
+
+podman run --rm --network $network -e "DATABASE_URL=$databaseUrl" `
+    localhost/smart-cafe-backend:dev python -m app.seed_demo live
+Assert-Podman
+
+podman run -d --name $api --network $network --network-alias backend `
+    -e "DATABASE_URL=$databaseUrl" -e DEMO_MODE=1 localhost/smart-cafe-backend:dev | Out-Null
+Assert-Podman
+podman run -d --name $web --network $network -p "127.0.0.1:${Port}:8080" `
+    localhost/smart-cafe-frontend:dev | Out-Null
+Assert-Podman
+
+Write-Host "Smart Cafe: http://localhost:$Port"
+Write-Host 'Stop with ./Stop-Podman.ps1'

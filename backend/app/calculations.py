@@ -22,6 +22,8 @@ UTC = timezone.utc
 
 def _ensure_utc(dt: Any) -> datetime:
     """Ensure a datetime is timezone-aware in UTC."""
+    if dt is None:
+        return None
     if dt.tzinfo is None:
         return dt.replace(tzinfo=UTC)
     return dt.astimezone(UTC)
@@ -62,8 +64,8 @@ def compute_order_wait(
     # Filter observations: within 30-minute window, in-order timestamps
     qualifying = []
     for obs in observations:
-        qe = _ensure_utc(obs.get("queue_entered_at", {}))
-        oa = _ensure_utc(obs.get("order_accepted_at", {}))
+        qe = _ensure_utc(obs.get("queue_entered_at"))
+        oa = _ensure_utc(obs.get("order_accepted_at"))
 
         # Must have both timestamps and be in order
         if qe is None or oa is None:
@@ -72,9 +74,7 @@ def compute_order_wait(
             continue  # implausible: acceptance before queue entry
 
         # Must be within the 30-minute observation window before now
-        age_qe = (now - qe).total_seconds() / 60
-        age_oa = (now - oa).total_seconds() / 60
-        if age_qe > window_minutes or age_oa > window_minutes:
+        if not _within_window(qe, window_minutes, now) or not _within_window(oa, window_minutes, now):
             continue
 
         # Duration = order accepted at - queue entered at
@@ -109,6 +109,10 @@ def compute_order_wait(
     # Get the latest qualifying order_accepted_at as updated_at
     updated_at = max((q["order_accepted_at"] for q in qualifying), default=None)
 
+    if not _is_current(freshness_minutes, updated_at, now):
+        return {"state": "unavailable", "min_minutes": None, "max_minutes": None,
+                "updated_at": updated_at, "message": "Order wait unavailable"}
+
     return {
         "state": "current",
         "min_minutes": min_duration,
@@ -135,8 +139,8 @@ def compute_pickup_wait(
 
     qualifying = []
     for obs in observations:
-        oa = _ensure_utc(obs.get("order_accepted_at", {}))
-        ca = _ensure_utc(obs.get("callout_at", {}))
+        oa = _ensure_utc(obs.get("order_accepted_at"))
+        ca = _ensure_utc(obs.get("callout_at"))
 
         # Must have order acceptance and callout, in order
         if oa is None or ca is None:
@@ -145,9 +149,7 @@ def compute_pickup_wait(
             continue  # implausible: callout before acceptance
 
         # Must be within the 30-minute observation window before now
-        age_oa = (now - oa).total_seconds() / 60
-        age_ca = (now - ca).total_seconds() / 60
-        if age_oa > window_minutes or age_ca > window_minutes:
+        if not _within_window(oa, window_minutes, now) or not _within_window(ca, window_minutes, now):
             continue
 
         # Duration = callout at - order accepted at
@@ -177,6 +179,10 @@ def compute_pickup_wait(
     max_duration = int(round(durations[-1]))
 
     updated_at = max((q["callout_at"] for q in qualifying), default=None)
+
+    if not _is_current(freshness_minutes, updated_at, now):
+        return {"state": "unavailable", "min_minutes": None, "max_minutes": None,
+                "updated_at": updated_at, "message": "Pickup wait unavailable"}
 
     return {
         "state": "current",
@@ -223,17 +229,9 @@ def compute_seating_check(
     age_minutes = (now - checked_at).total_seconds() / 60
 
     if age_minutes > freshness_minutes:
-        # Past the freshness boundary
-        if age_minutes > freshness_minutes + 15:  # extra buffer for "unavailable"
-            return {
-                "state": "unavailable",
-                "busy": None,
-                "checked_at": checked_at,
-                "message": "Seating not recently checked",
-            }
         return {
             "state": "not_recently_confirmed",
-            "busy": is_busy,
+            "busy": None,
             "checked_at": checked_at,
             "message": "Seating not recently checked",
         }

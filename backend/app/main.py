@@ -1,6 +1,8 @@
 """FastAPI status service for Smart Campus Cafeteria pilot."""
 
 from datetime import datetime, timezone
+from typing import Any, Dict
+import os
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -63,8 +65,7 @@ async def get_status(request: Request):
         observations = db.query(WaitObservation).order_by(WaitObservation.created_at.desc()).all()
 
         # Get the latest seating check
-        seating_checks = db.query(SeatingCheck).all()
-        latest_seating = seating_checks[0] if seating_checks else None
+        latest_seating = db.query(SeatingCheck).order_by(SeatingCheck.checkedAt.desc()).first()
 
         # Get the latest menu items
         menu_items = db.query(MenuItem).all()
@@ -136,6 +137,7 @@ async def get_status(request: Request):
         as_of = now
 
         return {
+            "demo": os.getenv("DEMO_MODE") == "1",
             "closed": is_closed,
             "orderWait": order_wait,
             "pickupWait": pickup_wait,

@@ -1,9 +1,11 @@
 """Database connection and session management for the cafeteria backend."""
 
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker, Session
+from sqlalchemy.orm import declarative_base, sessionmaker
 
-from .config import DATABASE_URL, TIMEZONE
+from .config import DATABASE_URL
+
+Base = declarative_base()
 
 engine = create_engine(
     DATABASE_URL,
