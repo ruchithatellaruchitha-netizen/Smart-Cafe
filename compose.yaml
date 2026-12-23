@@ -19,7 +19,7 @@ services:
     build:
       context: ./backend
       dockerfile: Containerfile
-    command: ["python", "-m", "app.init_db"]
+    command: ["sh", "-c", "alembic upgrade head && python -m app.seed_demo live"]
     environment:
       DATABASE_URL: mysql+pymysql://cafeteria:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@db:3306/smart_cafeteria
     depends_on:
@@ -33,7 +33,7 @@ services:
       dockerfile: Containerfile
     environment:
       DATABASE_URL: mysql+pymysql://cafeteria:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@db:3306/smart_cafeteria
-      CAFETERIA_TZ: ${CAFETERIA_TZ:-UTC}
+      CAFETERIA_TZ: ${CAFETERIA_TZ:-Asia/Kolkata}
       DEMO_MODE: "1"
     depends_on:
       db-init:
@@ -45,7 +45,7 @@ services:
       context: ./frontend
       dockerfile: Containerfile
     ports:
-      - "127.0.0.1:${APP_PORT:-8080}:8080"
+      - "127.0.0.1:${APP_PORT:-8090}:8080"
     depends_on:
       - backend
 

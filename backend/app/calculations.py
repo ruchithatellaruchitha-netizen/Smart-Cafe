@@ -1,27 +1,19 @@
-"""Pure freshness/range calculation module — no HTTP, no DB, no clock coupling.
+"""Pure freshness and range calculations from the TRD.
 
-This module implements the calculation rules from the TRD:
-- Order wait: from queue entry to order acceptance
-- Pickup wait: from order acceptance to callout
-- Seating check freshness: 15 minutes
-- Menu item freshness: 30 minutes
-- Min 5 observations in preceding 30 minutes for wait ranges
-- Shortest/longest qualifying duration as range, rounded to whole minutes
-- Signals use typed state: current, unavailable, or not_recently_confirmed
+No HTTP, database, or wall-clock access. Callers pass server time as ``now``.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
-
-import pytz
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Any, Dict, List, Optional
 
 UTC = timezone.utc
 
 
-def _ensure_utc(dt: Any) -> datetime:
-    """Ensure a datetime is timezone-aware in UTC."""
+def _ensure_utc(dt: Any) -> Optional[datetime]:
+    """Return a UTC-aware datetime. Naive values are treated as UTC."""
     if dt is None:
         return None
     if dt.tzinfo is None:
@@ -29,277 +21,199 @@ def _ensure_utc(dt: Any) -> datetime:
     return dt.astimezone(UTC)
 
 
-def _within_window(dt: datetime, window_minutes: int, now: datetime) -> bool:
-    """Check if dt is within window_minutes before now."""
-    dt = _ensure_utc(dt)
-    now_utc = _ensure_utc(now)
-    return now_utc - dt <= timedelta(minutes=window_minutes) and now_utc - dt >= timedelta(0)
+def _age(then: datetime, now: datetime) -> timedelta:
+    return _ensure_utc(now) - _ensure_utc(then)
 
 
-def _is_current(freshness_minutes: int, last_update: datetime, now: datetime) -> bool:
-    """Check if a signal is still fresh (within freshness window)."""
-    return _within_window(last_update, freshness_minutes, now)
+def _within_window(then: Optional[datetime], minutes: int, now: datetime) -> bool:
+    if then is None:
+        return False
+    delta = _age(then, now)
+    return timedelta(0) <= delta <= timedelta(minutes=minutes)
+
+
+def _round_minutes(minutes: float) -> int:
+    return int(Decimal(str(minutes)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def _wait_result(
+    label: str,
+    durations: List[float],
+    latest_completion: Optional[datetime],
+    now: datetime,
+    freshness_minutes: int,
+    min_observations: int,
+) -> Dict[str, Any]:
+    updated_at = latest_completion
+    if len(durations) < min_observations:
+        return {
+            "state": "unavailable",
+            "minMinutes": None,
+            "maxMinutes": None,
+            "updatedAt": updated_at,
+            "message": f"{label} unavailable",
+        }
+
+    if updated_at is None or not _within_window(updated_at, freshness_minutes, now):
+        return {
+            "state": "unavailable",
+            "minMinutes": None,
+            "maxMinutes": None,
+            "updatedAt": updated_at,
+            "message": f"{label} unavailable",
+        }
+
+    shortest = _round_minutes(min(durations))
+    longest = _round_minutes(max(durations))
+    return {
+        "state": "current",
+        "minMinutes": shortest,
+        "maxMinutes": longest,
+        "updatedAt": updated_at,
+        "message": f"{label} {shortest}-{longest} min",
+    }
+
+
+def _duration(start: Optional[datetime], end: Optional[datetime]) -> Optional[float]:
+    if start is None or end is None:
+        return None
+    minutes = (_ensure_utc(end) - _ensure_utc(start)).total_seconds() / 60.0
+    return minutes if minutes >= 0 else None
 
 
 def compute_order_wait(
-    observations: List[Dict[str, datetime]],
+    observations: List[Dict[str, Any]],
     now: datetime,
     freshness_minutes: int = 15,
     min_observations: int = 5,
     window_minutes: int = 30,
+    max_duration_minutes: int = 120,
 ) -> Dict[str, Any]:
-    """Compute order wait signal from observations.
-
-    Order wait = queue entry to order acceptance duration.
-
-    Returns dict with:
-    - state: "current", "unavailable", or "not_recently_confirmed"
-    - min_minutes: int or None
-    - max_minutes: int or None
-    - updated_at: datetime or None
-    - message: user-visible string
-    """
+    """Order wait = order accepted - joined queue."""
     now = _ensure_utc(now)
+    durations: List[float] = []
+    completions: List[datetime] = []
 
-    # Filter observations: within 30-minute window, in-order timestamps
-    qualifying = []
     for obs in observations:
-        qe = _ensure_utc(obs.get("queue_entered_at"))
-        oa = _ensure_utc(obs.get("order_accepted_at"))
-
-        # Must have both timestamps and be in order
-        if qe is None or oa is None:
+        joined = _ensure_utc(obs.get("joinedQueueAt"))
+        accepted = _ensure_utc(obs.get("orderAcceptedAt"))
+        if joined is None or accepted is None:
             continue
-        if oa < qe:
-            continue  # implausible: acceptance before queue entry
-
-        # Must be within the 30-minute observation window before now
-        if not _within_window(qe, window_minutes, now) or not _within_window(oa, window_minutes, now):
+        if not (_within_window(joined, window_minutes, now) and _within_window(accepted, window_minutes, now)):
             continue
+        duration = _duration(joined, accepted)
+        if duration is None or duration > max_duration_minutes:
+            continue
+        durations.append(duration)
+        completions.append(accepted)
 
-        # Duration = order accepted at - queue entered at
-        duration_minutes = (oa - qe).total_seconds() / 60
-        qualifying.append({"duration_minutes": duration_minutes, "queue_entered_at": qe, "order_accepted_at": oa})
-
-    if len(qualifying) < min_observations:
-        # Check if any observation is fresh
-        fresh_obs = [o for o in qualifying if _is_current(freshness_minutes, o["order_accepted_at"], now)]
-        if not fresh_obs:
-            return {
-                "state": "unavailable",
-                "min_minutes": None,
-                "max_minutes": None,
-                "updated_at": None,
-                "message": "Order wait unavailable",
-            }
-        # Some observations exist but none are fresh enough
-        return {
-            "state": "not_recently_confirmed",
-            "min_minutes": None,
-            "max_minutes": None,
-            "updated_at": max((o["order_accepted_at"] for o in qualifying), default=None),
-            "message": "Order wait unavailable",
-        }
-
-    # We have enough qualifying observations
-    durations = sorted([q["duration_minutes"] for q in qualifying])
-    min_duration = int(round(durations[0]))
-    max_duration = int(round(durations[-1]))
-
-    # Get the latest qualifying order_accepted_at as updated_at
-    updated_at = max((q["order_accepted_at"] for q in qualifying), default=None)
-
-    if not _is_current(freshness_minutes, updated_at, now):
-        return {"state": "unavailable", "min_minutes": None, "max_minutes": None,
-                "updated_at": updated_at, "message": "Order wait unavailable"}
-
-    return {
-        "state": "current",
-        "min_minutes": min_duration,
-        "max_minutes": max_duration,
-        "updated_at": updated_at,
-        "message": f"Order wait {min_duration}-{max_duration} min",
-    }
+    return _wait_result(
+        "Order wait",
+        durations,
+        max(completions, default=None),
+        now,
+        freshness_minutes,
+        min_observations,
+    )
 
 
 def compute_pickup_wait(
-    observations: List[Dict[str, datetime]],
+    observations: List[Dict[str, Any]],
     now: datetime,
     freshness_minutes: int = 15,
     min_observations: int = 5,
     window_minutes: int = 30,
+    max_duration_minutes: int = 180,
 ) -> Dict[str, Any]:
-    """Compute pickup wait signal from observations.
-
-    Pickup wait = order acceptance to callout duration.
-
-    Returns dict with same structure as compute_order_wait.
-    """
+    """Pickup wait = food handover - order acceptance. Callout never ends it."""
     now = _ensure_utc(now)
+    durations: List[float] = []
+    completions: List[datetime] = []
 
-    qualifying = []
     for obs in observations:
-        oa = _ensure_utc(obs.get("order_accepted_at"))
-        ca = _ensure_utc(obs.get("callout_at"))
-
-        # Must have order acceptance and callout, in order
-        if oa is None or ca is None:
+        accepted = _ensure_utc(obs.get("orderAcceptedAt"))
+        received = _ensure_utc(obs.get("foodReceivedAt"))
+        if accepted is None or received is None:
             continue
-        if ca < oa:
-            continue  # implausible: callout before acceptance
-
-        # Must be within the 30-minute observation window before now
-        if not _within_window(oa, window_minutes, now) or not _within_window(ca, window_minutes, now):
+        if not (_within_window(accepted, window_minutes, now) and _within_window(received, window_minutes, now)):
             continue
+        duration = _duration(accepted, received)
+        if duration is None or duration > max_duration_minutes:
+            continue
+        durations.append(duration)
+        completions.append(received)
 
-        # Duration = callout at - order accepted at
-        duration_minutes = (ca - oa).total_seconds() / 60
-        qualifying.append({"duration_minutes": duration_minutes, "order_accepted_at": oa, "callout_at": ca})
-
-    if len(qualifying) < min_observations:
-        fresh_obs = [o for o in qualifying if _is_current(freshness_minutes, o["callout_at"], now)]
-        if not fresh_obs:
-            return {
-                "state": "unavailable",
-                "min_minutes": None,
-                "max_minutes": None,
-                "updated_at": None,
-                "message": "Pickup wait unavailable",
-            }
-        return {
-            "state": "not_recently_confirmed",
-            "min_minutes": None,
-            "max_minutes": None,
-            "updated_at": max((o["callout_at"] for o in qualifying), default=None),
-            "message": "Pickup wait unavailable",
-        }
-
-    durations = sorted([q["duration_minutes"] for q in qualifying])
-    min_duration = int(round(durations[0]))
-    max_duration = int(round(durations[-1]))
-
-    updated_at = max((q["callout_at"] for q in qualifying), default=None)
-
-    if not _is_current(freshness_minutes, updated_at, now):
-        return {"state": "unavailable", "min_minutes": None, "max_minutes": None,
-                "updated_at": updated_at, "message": "Pickup wait unavailable"}
-
-    return {
-        "state": "current",
-        "min_minutes": min_duration,
-        "max_minutes": max_duration,
-        "updated_at": updated_at,
-        "message": f"Pickup wait {min_duration}-{max_duration} min",
-    }
+    return _wait_result(
+        "Pickup wait",
+        durations,
+        max(completions, default=None),
+        now,
+        freshness_minutes,
+        min_observations,
+    )
 
 
 def compute_seating_check(
-    checks: List[Dict[str, datetime]],
+    checks: List[Dict[str, Any]],
     now: datetime,
     freshness_minutes: int = 15,
 ) -> Dict[str, Any]:
-    """Compute seating check signal.
-
-    Seating check is current through 15 minutes after the last check.
-    After 15 minutes, shows "not_recently_confirmed" then "unavailable".
-
-    Returns dict with:
-    - state: "current", "unavailable", or "not_recently_confirmed"
-    - busy: bool or None
-    - checked_at: datetime or None
-    - message: user-visible string
-    """
+    """Latest binary seating check is current through 15 minutes."""
     now = _ensure_utc(now)
-
-    if not checks:
+    valid = [c for c in checks if c.get("checkedAt") is not None]
+    if not valid:
         return {
             "state": "unavailable",
             "busy": None,
-            "checked_at": None,
+            "updatedAt": None,
             "message": "Seating not recently checked",
         }
 
-    # Sort by checkedAt descending, take the latest
-    sorted_checks = sorted(checks, key=lambda c: c.get("checkedAt", datetime.min.replace(tzinfo=timezone.utc)), reverse=True)
-    latest = sorted_checks[0]
+    latest = max(valid, key=lambda c: _ensure_utc(c["checkedAt"]))
     checked_at = _ensure_utc(latest["checkedAt"])
-    is_busy = latest.get("busy", None)
-
-    # Check freshness
-    age_minutes = (now - checked_at).total_seconds() / 60
-
-    if age_minutes > freshness_minutes:
+    if not _within_window(checked_at, freshness_minutes, now):
         return {
             "state": "not_recently_confirmed",
             "busy": None,
-            "checked_at": checked_at,
+            "updatedAt": checked_at,
             "message": "Seating not recently checked",
         }
 
-    # Current
+    busy = bool(latest.get("busy"))
     return {
         "state": "current",
-        "busy": is_busy,
-        "checked_at": checked_at,
-        "message": f"Seating {'busy' if is_busy else 'not busy'}",
+        "busy": busy,
+        "updatedAt": checked_at,
+        "message": "Seating busy" if busy else "Seating not busy",
     }
 
 
 def compute_menu_item_status(
-    items: List[Dict[str, datetime]],
+    items: List[Dict[str, Any]],
     now: datetime,
     freshness_minutes: int = 30,
 ) -> Dict[str, Any]:
-    """Compute menu item status.
-
-    Each item is current through 30 minutes after its last confirmation.
-    After 30 minutes, shows "not_recently_confirmed".
-
-    Returns dict with item status info.
-    """
+    """Each published item is current through 30 minutes after confirmation."""
     now = _ensure_utc(now)
-
     if not items:
-        return {
-            "state": "unavailable",
-            "items": [],
-        }
+        return {"state": "unavailable", "items": []}
 
     result_items = []
     for item in items:
-        confirmed_at = item.get("confirmedAt")
-        status = item.get("status", "Available")
+        confirmed_at = _ensure_utc(item.get("confirmedAt"))
+        status = item.get("status")
+        current = (
+            confirmed_at is not None
+            and _within_window(confirmed_at, freshness_minutes, now)
+            and status in ("Available", "Running low", "Sold out")
+        )
+        result_items.append({
+            "id": item.get("id"),
+            "name": item.get("name"),
+            "status": status if current else "Not recently confirmed",
+            "state": "current" if current else "not_recently_confirmed",
+            "confirmedAt": confirmed_at,
+        })
 
-        if confirmed_at is None:
-            # No confirmation, show as not recently confirmed
-            result_items.append({
-                "id": item.get("id"),
-                "name": item.get("name"),
-                "status": "Not recently confirmed",
-                "confirmed_at": None,
-            })
-            continue
-
-        confirmed_at = _ensure_utc(confirmed_at)
-        age_minutes = (now - confirmed_at).total_seconds() / 60
-
-        if age_minutes > freshness_minutes:
-            result_items.append({
-                "id": item.get("id"),
-                "name": item.get("name"),
-                "status": "Not recently confirmed",
-                "confirmed_at": confirmed_at,
-            })
-        else:
-            # Current - map internal status to display status
-            result_items.append({
-                "id": item.get("id"),
-                "name": item.get("name"),
-                "status": status,
-                "confirmed_at": confirmed_at,
-            })
-
-    return {
-        "state": "current" if any(i["status"] in ("Available", "Running low") for i in result_items) else "unavailable",
-        "items": result_items,
-    }
+    overall = "current" if any(i["state"] == "current" for i in result_items) else "not_recently_confirmed"
+    return {"state": overall, "items": result_items}

@@ -1,196 +1,123 @@
 # Smart Campus Cafeteria - Implementation Status
 
 ## Overview
-Implementation of the TRD-2026-001 Smart Campus Cafeteria pilot design, consisting of a React frontend and Python FastAPI backend backed by MySQL.
+Implementation of TRD-2026-001 using React, FastAPI, MySQL, Alembic, and Podman.
+The current build covers the core pilot vertical slice: calculations, local
+sign-in, read-only student status, staff menu draft/publish, seating, closure,
+and three-button timing observations.
 
-## Architecture
+## Backend (`backend/app/`)
 
-### Backend (FastAPI)
-- **Location:** `backend/app/`
-- **Framework:** FastAPI with SQLAlchemy ORM
-- **Database:** MySQL via `mysql+pymysql` dialect
-- **Key Models:**
-  - `CounterConfig` - Cafeteria time zone, service hours
-  - `ManualClosure` - Counter closure state
-  - `MenuItem` - Item availability (Available/Running low/Sold out)
-  - `SeatingCheck` - Seating busy flag
-  - `WaitObservation` - Anonymous wait timing observations
+- **Framework:** FastAPI with SQLAlchemy ORM and Pydantic request validation.
+- **Migrations:** Alembic (`backend/migrations/versions/0001_trd_schema.py`).
+- **Clock:** `app/clock.py` provides server time as a dependency; tests inject a
+  deterministic clock.
+- **Auth:** `app/auth.py` uses local accounts with PBKDF2 password hashes,
+  HTTP-only session cookies, server-side session records, and CSRF tokens on
+  writes. Staff-only routes enforce the role on the server.
+- **Services:** `app/services.py` evaluates the weekly service schedule in the
+  counter's IANA time zone. A missing schedule means the counter is open unless
+  manually closed.
 
-- **Endpoints:**
-  - `GET /api/status` - Public status snapshot (FR-01)
-  - `PUT /api/staff/seating` - Staff seating update (FR-04)
-  - `PUT /api/staff/menu/{itemId}` - Staff menu update (FR-05)
-  - `PUT /api/staff/closure` - Counter closure (FR-06)
-  - `POST /api/observer/observations` - Record observation (FR-03, FR-05)
-  - `PATCH /api/observer/observations/{id}` - Complete timestamp (FR-03)
+### Endpoints
 
-### Frontend (React + Vite)
-- **Location:** `frontend/src/`
-- **Framework:** React 18 with Vite
-- **Viewport:** Optimized for 375 CSS-pixel (mobile)
-- **Pages:**
-  - `StatusPage` - Student view (FR-01 through FR-06)
-  - `StaffPage` - Staff controls (FR-04, FR-05, FR-06)
-  - `ObserverPage` - Timing observations (FR-02, FR-03)
+| Route | Access | Behavior |
+|---|---|---|
+| `POST /api/auth/login` | Public | Session cookie, user role, CSRF token |
+| `GET /api/auth/session` | Authenticated | Current user and CSRF token |
+| `POST /api/auth/logout` | Authenticated + CSRF | Invalidates session |
+| `GET /api/status` | Student or staff | Closed state, independent waits, seating, published menu, `asOf` |
+| `GET /api/staff/menu/draft` | Staff | Today's draft with Not yet confirmed state |
+| `POST /api/staff/menu/draft/copy-from-yesterday` | Staff + CSRF | Copies yesterday's published items; resets availability |
+| `POST /api/staff/menu/draft` | Staff + CSRF | Adds a draft item |
+| `PUT /api/staff/menu/draft/{itemId}` | Staff + CSRF | Edits name/availability and confirmation time |
+| `DELETE /api/staff/menu/draft/{itemId}` | Staff + CSRF | Removes a draft item |
+| `POST /api/staff/menu/publish` | Staff + CSRF | Replaces today's published menu atomically |
+| `PUT /api/staff/seating` | Staff + CSRF | Records binary Busy/Not busy check |
+| `PUT /api/staff/closure` | Staff + CSRF | Records manual closure state |
+| `POST /api/staff/observations` | Staff + CSRF | Starts observation and records queue-join time |
+| `PATCH /api/staff/observations/{id}/accepted` | Staff + CSRF | Records order acceptance; rejects duplicates/out-of-order |
+| `PATCH /api/staff/observations/{id}/received` | Staff + CSRF | Records food handover; rejects duplicates/out-of-order |
 
-### Calculation Module (Pure Python)
-- **Location:** `backend/app/calculations.py`
-- **No dependencies on HTTP, DB, or clock**
-- **Implements TRD rules:**
-  - Order wait: queue entry → order acceptance
-  - Pickup wait: order acceptance → callout
-  - 15-minute freshness for wait estimates
-  - 30-minute freshness for menu items
-  - Min 5 observations in 30-minute window
-  - Shortest/longest range display
-  - Typed states: current, unavailable, not_recently_confirmed
+### Data model
 
-## Implemented Features
+- `app_user`, `auth_session`: local authentication and CSRF tokens.
+- `counter_config`: time zone, weekly service hours, effective date.
+- `manual_closure`: manual closure events; latest event wins.
+- `menu_item_draft`: draft items and confirmation time, unique per date and name.
+- `menu_item_published`: published items only; students never read drafts.
+- `seating_check`: binary busy flag with check time.
+- `wait_observation`: queue join, optional order acceptance, optional food
+  handover, staff actor, and timestamp-order constraints.
 
-### ✅ Foundation (Phase 1)
-- [x] Project structure setup
-- [x] MySQL schema models (SQLAlchemy)
-- [x] Alembic migration configuration
-- [x] Calculation module with unit tests
-- [x] Freshness/range computation logic
-- [x] Boundary time handling (exact boundaries stay current)
+## Calculation rules implemented
 
-### ✅ Public Status (Phase 2)
-- [x] `GET /api/status` endpoint
-- [x] Student StatusPage responsive to 375px viewport
-- [x] Four signals: order wait, pickup wait, seating, menu
-- [x] Closed state precedence over wait presentation
-- [x] Last update time display for each signal
-- [x] Retry action on load failure
+- **Order wait:** joined queue to order accepted; five completed samples in the
+  preceding 30 minutes; shortest and longest rounded to whole minutes; current
+  through 15 minutes after the latest completion, otherwise unavailable.
+- **Pickup wait:** order accepted to food received; independent samples, window,
+  range, and freshness from order wait. The order-number callout is not used.
+- **Seating:** current through 15 minutes after the latest check; after that
+  `Seating not recently checked`; binary Busy/Not busy only.
+- **Menu:** each published item is current through 30 minutes after staff
+  confirmation; after that `Not recently confirmed`; Sold out is a current state.
+- **Closure:** manual closure takes precedence; outside configured service hours
+  the counter is closed regardless of the manual flag. Closed output hides wait
+  numbers in the student page.
+- **Inputs:** negative, future, and over-limit durations are ignored. Technical
+  limits are 120 minutes for order wait and 180 minutes for pickup wait.
 
-### ✅ Protected Writes (Phase 3)
-- [x] Staff seating update endpoint
-- [x] Staff menu item update endpoint
-- [x] Staff closure update endpoint
-- [x] Observer observation recording
-- [x] Observer timestamp completion
-- [x] Role-based access control (placeholder)
+## Frontend (`frontend/src/`)
 
-### ✅ UI Pages
-- [x] Student StatusPage with all four signals
-- [x] StaffPage with seating, menu, closure controls
-- [x] ObserverPage with observation recording forms
-- [x] Navigation between pages based on role
-- [x] Retry behavior on API failures
+- **Sign-in:** `LoginPage` handles username/password and redirects by role.
+- **Student page:** `StatusPage` is authenticated and read-only. It shows the
+  four signals, closed state, last update times, exact unavailable messages, a
+  refresh action, and a retry action after load failure. A failed fetch clears
+  old values instead of showing them as current.
+- **Staff page:** `StaffPage` has Busy/Not busy seating buttons, Close/Reopen
+  buttons, the three-button observation workflow, and the copy-forward menu
+  draft editor with add, edit, remove, availability select, and publish.
+  Success messages appear only after the server confirms a save; failed saves
+  keep the prior confirmed state and show an error.
+- **Layout:** responsive down to a 375 CSS-pixel viewport without horizontal scroll.
+- **Removed:** the old observer page and placeholder local-storage role hook are
+  gone.
 
-### ✅ Styling
-- [x] CSS optimized for 375 CSS-pixel viewport
-- [x] Closed banner state
-- [x] Error/loading states
-- [x] Retry buttons
-- [x] Signal cards layout
+## Tests
 
-## Calculation Rules Implemented
+- `backend/app/tests/test_calculations.py`: deterministic boundary, range,
+  independence, window, freshness, seating, and menu tests.
+- `backend/app/tests/test_api.py`: auth, CSRF, role limits, draft invisibility,
+  copy/edit/remove/publish, observation sequence, independent expiry, seating,
+  closure, schedule precedence, and read-only enforcement with an in-memory
+  SQLite test database and fake clock.
 
-### Order Wait (FR-02)
-- From queue entry to order acceptance
-- 5+ observations in preceding 30 minutes required
-- Range: shortest to longest qualifying duration, rounded to whole minutes
-- 15-minute freshness: current within 15 min, unavailable after
-- Message: "Order wait X-Y min" or "Order wait unavailable"
+Run:
 
-### Pickup Wait (FR-03)
-- From order acceptance to callout
-- Independent from order wait - short order can have long pickup
-- 5+ observations in preceding 30 minutes required
-- 15-minute freshness boundary
-- Message: "Pickup wait X-Y min" or "Pickup wait unavailable"
-
-### Seating (FR-04)
-- 15-minute freshness after last check
-- At exactly 15 minutes: still current
-- After 15 minutes: "Seating not recently checked"
-- Boolean busy flag, does not guarantee seat availability
-
-### Menu Items (FR-05)
-- 30-minute freshness after last confirmation
-- Statuses: Available, Running low, Sold out
-- After 30 minutes: "Not recently confirmed"
-- Sold-out updates appear on refresh
-
-### Closure (FR-06)
-- Staff closure takes effect immediately
-- Outside service hours: closed regardless of manual state
-- Reopening requires authorized staff action
-- Closed state hides zero-minute waits
-
-## Test Coverage
-
-### Calculations Tests (`backend/app/tests/test_calculations.py`)
-- [x] Order wait with 5 observations → current state
-- [x] Order wait with < 5 observations → unavailable
-- [x] Order wait stale (beyond 30 min) → unavailable
-- [x] Order wait fresh within freshness → appropriate state
-- [x] Pickup wait with 5 observations → current state
-- [x] Short order + long pickup coexistence
-- [x] Seating fresh (within 15 min) → current
-- [x] Seating expired (beyond 15 min) → unavailable
-- [x] Seating exactly at 15 min → current (boundary)
-- [x] Menu item fresh (within 30 min) → current
-- [x] Menu item expired (beyond 30 min) → not_recently_confirmed
-- [x] Menu item no confirmation → not_recently_confirmed
-
-## Remaining Tasks
-
-### Phase 4: Pilot Operations
-- [ ] MySQL database setup and Alembic migrations
-- [ ] OIDC/authentication integration (or managed provider)
-- [ ] Service hour configuration
-- [ ] Podman containerization
-- [ ] Controlled rollout checklist
-- [ ] Baseline observation validation
-- [ ] Staff effort and accuracy targets confirmation
-
-### Integration Testing
-- [ ] End-to-end FR-01 through FR-06 verification
-- [ ] 375 CSS-pixel viewport testing
-- [ ] Network failure retry behavior
-- [ ] Independent signal expiry
-- [ ] Closed precedence handling
-
-## Development Commands
-
-### Backend
 ```bash
 cd backend
-python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+python -m pytest app/tests -q
 ```
 
-### Frontend
-```bash
-cd frontend
-npm run dev
-# Runs at http://localhost:5173
-```
+## Demo seed (`backend/app/seed_demo.py`)
 
-### Database Migrations
-```bash
-cd backend
-alembic init migrations  # if needed
-alembic revision --autogenerate -m "initial"
-alembic upgrade head
-```
+Seeds local demo accounts, a counter configuration, yesterday's published menu,
+and one of six scenarios: `live`, `seating-open`, `mixed`, `stale`, `closed`, or
+`empty`. Run only against the disposable local database.
 
-## Design Decisions
+## Remaining work
 
-1. **UTC storage** with IANA time zone config for service hours display
-2. **Server-authoritative timestamps** - frontend never calculates freshness from browser time
-3. **Read-only public API** - student page only fetches, no writes
-4. **Atomic database transactions** - all-or-nothing writes
-5. **Independent signal calculations** - order wait and pickup wait computed separately
-6. **Typed states** - current/unavailable/not_recently_confirmed rather than numeric zeros
-7. **375 CSS-pixel viewport** as the design baseline for mobile responsiveness
+- Replace local session auth with campus OIDC or the chosen managed identity
+  provider before production (and keep CSRF protection).
+- Add a service-hours configuration screen or seed step for the real counter.
+- Add authenticated read/write rate limiting.
+- Add alerting for repeated page/API failures and the daily pre-lunch check.
+- Run browser checks for QR/direct link, mobile width, sign-in, refresh, and
+  network-failure behavior in the Podman stack.
+- Confirm pilot counter, lunch hours, update owner/backup, and baseline
+  observation targets with the cafeteria team.
 
-## QA Acceptance Checks Reference
+## Run with Podman
 
-| FR-01 | Student page from QR/direct link, 375 CSS-pixel, no edit capability |
-| FR-02 | Order wait range with last update time; unavailable if <5 obs or >15min stale |
-| FR-03 | Pickup wait separate from order wait; short order + long pickup possible |
-| FR-04 | Staff sets seating busy/off; 15-min expiry; failed write leaves prior state |
-| FR-05 | Menu items with 30-min expiry; sold-out appears on refresh |
-| FR-06 | Closed state takes precedence; independent signal expiry; retry on failure |
+See `PODMAN.md`. Local demo accounts are `staff / staff-demo-pass` and
+`student / student-demo-pass`.

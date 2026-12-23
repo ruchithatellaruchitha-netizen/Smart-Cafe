@@ -1,70 +1,166 @@
 """Replace local demo records with a repeatable acceptance-case scenario.
 
-Run only against the disposable local Podman database. Do not use in production.
+Run only against the disposable local Podman database. Demo accounts are
+created or refreshed here; passwords are for local use only.
 """
 
 import argparse
 from datetime import datetime, timedelta, timezone
 
+from .auth import hash_password
 from .db import SessionLocal
-from .models import CounterConfig, ManualClosure, MenuItem, SeatingCheck, WaitObservation
+from .models import (
+    AuthSession,
+    CounterConfig,
+    ManualClosure,
+    MenuItemDraft,
+    MenuItemPublished,
+    SeatingCheck,
+    User,
+    WaitObservation,
+)
+from .services import local_date
 
 SCENARIOS = ("live", "seating-open", "mixed", "stale", "closed", "empty")
+DEMO_TIMEZONE = "Asia/Kolkata"
+DEMO_USERS = (
+    ("staff", "staff-demo-pass", "staff", "Demo Cafeteria Staff"),
+    ("student", "student-demo-pass", "student", "Demo Student"),
+)
+
+
+def _upsert_users(db) -> None:
+    for username, password, role, display_name in DEMO_USERS:
+        user = db.query(User).filter(User.username == username).first()
+        if user is None:
+            db.add(
+                User(
+                    username=username,
+                    password_hash=hash_password(password),
+                    role=role,
+                    display_name=display_name,
+                    is_active=True,
+                )
+            )
+        else:
+            user.password_hash = hash_password(password)
+            user.role = role
+            user.display_name = display_name
+            user.is_active = True
 
 
 def seed(scenario: str) -> None:
     now = datetime.now(timezone.utc)
+    today = local_date(now, DEMO_TIMEZONE)
+    yesterday = today - timedelta(days=1)
+
     with SessionLocal.begin() as db:
-        for model in (WaitObservation, SeatingCheck, MenuItem, ManualClosure, CounterConfig):
+        for model in (
+            WaitObservation,
+            SeatingCheck,
+            MenuItemPublished,
+            MenuItemDraft,
+            ManualClosure,
+            CounterConfig,
+        ):
             db.query(model).delete()
+
+        _upsert_users(db)
 
         if scenario == "empty":
             return
 
-        db.add(CounterConfig(cafeteria_timezone="Asia/Kolkata", is_active=True))
-        db.add(ManualClosure(closed=scenario == "closed", changed_at=now, actor_id="demo-staff"))
+        counter = CounterConfig(
+            cafeteria_timezone=DEMO_TIMEZONE,
+            weekly_service_hours=None,  # Local demo has no production hours configured.
+            effective_date=now.replace(tzinfo=None),
+            is_active=True,
+        )
+        db.add(counter)
+        db.flush()
 
-        # Recent order samples give a short queue estimate.
+        db.add(
+            ManualClosure(
+                counter_id=counter.id,
+                closed=scenario == "closed",
+                changed_at=now.replace(tzinfo=None),
+                actor_id="staff",
+            )
+        )
+
         if scenario in ("live", "seating-open", "mixed", "closed"):
+            # Five recent accepted samples: order wait 2-5 minutes.
             for index, order_minutes in enumerate((2, 3, 3, 4, 5)):
                 accepted = now - timedelta(minutes=index + 1)
-                db.add(WaitObservation(
-                    queue_entered_at=accepted - timedelta(minutes=order_minutes),
-                    order_accepted_at=accepted,
-                    callout_at=None,
-                    observer_id="demo-observer",
-                    created_at=now,
-                ))
-            # Separate completed samples show a longer pickup wait. All timestamps
-            # remain in the past and inside the 30-minute observation window.
+                db.add(
+                    WaitObservation(
+                        id=f"demo-order-{scenario}-{index}",
+                        counter_id=counter.id,
+                        joined_queue_at=(accepted - timedelta(minutes=order_minutes)).replace(tzinfo=None),
+                        order_accepted_at=accepted.replace(tzinfo=None),
+                        food_received_at=None,
+                        staff_actor_id="staff",
+                        created_at=now.replace(tzinfo=None),
+                    )
+                )
+
             if scenario != "mixed":
+                # Five recent handover samples: pickup wait 8-12 minutes.
                 for index, pickup_minutes in enumerate((8, 9, 10, 11, 12)):
-                    callout = now - timedelta(minutes=index + 1)
-                    accepted = callout - timedelta(minutes=pickup_minutes)
-                    db.add(WaitObservation(
-                        queue_entered_at=accepted - timedelta(minutes=2),
-                        order_accepted_at=accepted,
-                        callout_at=callout,
-                        observer_id="demo-observer",
-                        created_at=now,
-                    ))
+                    received = now - timedelta(minutes=index + 1)
+                    accepted = received - timedelta(minutes=pickup_minutes)
+                    db.add(
+                        WaitObservation(
+                            id=f"demo-pickup-{scenario}-{index}",
+                            counter_id=counter.id,
+                            joined_queue_at=(accepted - timedelta(minutes=2)).replace(tzinfo=None),
+                            order_accepted_at=accepted.replace(tzinfo=None),
+                            food_received_at=received.replace(tzinfo=None),
+                            staff_actor_id="staff",
+                            created_at=now.replace(tzinfo=None),
+                        )
+                    )
+            else:
+                # Four pickup samples completed 17-20 minutes ago: insufficient and stale.
+                for index in range(4):
+                    received = now - timedelta(minutes=17 + index)
+                    accepted = received - timedelta(minutes=10)
+                    db.add(
+                        WaitObservation(
+                            id=f"demo-pickup-mixed-{index}",
+                            counter_id=counter.id,
+                            joined_queue_at=(accepted - timedelta(minutes=2)).replace(tzinfo=None),
+                            order_accepted_at=accepted.replace(tzinfo=None),
+                            food_received_at=received.replace(tzinfo=None),
+                            staff_actor_id="staff",
+                            created_at=now.replace(tzinfo=None),
+                        )
+                    )
         else:
             # Four samples older than the freshness window cannot yield an estimate.
             for index in range(4):
                 accepted = now - timedelta(minutes=18 + index)
-                db.add(WaitObservation(
-                    queue_entered_at=accepted - timedelta(minutes=2),
-                    order_accepted_at=accepted,
-                    callout_at=accepted + timedelta(minutes=3),
-                    observer_id="demo-observer",
-                    created_at=now,
-                ))
+                db.add(
+                    WaitObservation(
+                        id=f"demo-stale-{index}",
+                        counter_id=counter.id,
+                        joined_queue_at=(accepted - timedelta(minutes=2)).replace(tzinfo=None),
+                        order_accepted_at=accepted.replace(tzinfo=None),
+                        food_received_at=(accepted + timedelta(minutes=3)).replace(tzinfo=None),
+                        staff_actor_id="staff",
+                        created_at=now.replace(tzinfo=None),
+                    )
+                )
 
-        db.add(SeatingCheck(
-            busy=scenario != "seating-open",
-            checkedAt=now - timedelta(minutes=18 if scenario in ("mixed", "stale") else 2),
-            actor_id="demo-staff",
-        ))
+        seating_age = 18 if scenario in ("mixed", "stale") else 2
+        db.add(
+            SeatingCheck(
+                counter_id=counter.id,
+                busy=scenario != "seating-open",
+                checked_at=(now - timedelta(minutes=seating_age)).replace(tzinfo=None),
+                actor_id="staff",
+            )
+        )
 
         menu = (
             ("Veg Meal", "Available", 2),
@@ -73,13 +169,46 @@ def seed(scenario: str) -> None:
             ("Pasta Bowl", "Available", 35 if scenario in ("mixed", "stale") else 5),
         )
         for name, status, age in menu:
-            db.add(MenuItem(
-                name=name,
-                status=status,
-                confirmedAt=now - timedelta(minutes=35 if scenario == "stale" else age),
-                service_date=now,
-                actor_id="demo-staff",
-            ))
+            confirmed = (now - timedelta(minutes=age)).replace(tzinfo=None)
+            db.add(
+                MenuItemPublished(
+                    counter_id=counter.id,
+                    service_date=today,
+                    name=name,
+                    status=status,
+                    confirmed_at=confirmed,
+                    actor_id="staff",
+                    published_at=now.replace(tzinfo=None),
+                )
+            )
+            db.add(
+                MenuItemDraft(
+                    counter_id=counter.id,
+                    service_date=today,
+                    name=name,
+                    status=status,
+                    confirmed_at=confirmed,
+                    actor_id="staff",
+                )
+            )
+
+        # Yesterday's published menu lets staff test copy-forward in the local demo.
+        for name, status in (
+            ("Veg Meal", "Available"),
+            ("Paneer Wrap", "Running low"),
+            ("Fruit Bowl", "Sold out"),
+        ):
+            db.add(
+                MenuItemPublished(
+                    counter_id=counter.id,
+                    service_date=yesterday,
+                    name=name,
+                    status=status,
+                    confirmed_at=(now - timedelta(days=1)).replace(tzinfo=None),
+                    actor_id="staff",
+                    published_at=(now - timedelta(days=1)).replace(tzinfo=None),
+                )
+            )
 
 
 if __name__ == "__main__":

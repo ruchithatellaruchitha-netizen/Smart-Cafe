@@ -1,20 +1,20 @@
 # TRD: Smart Campus Cafeteria pilot
 
 **Status:** Draft for technical review; implementation stack selected by product owner  
-**Source of truth:** `Smart_Campus_Cafeteria_PRD.md` (including section 4.1 QA acceptance checks)  
+**Source of truth:** `Smart_Campus_Cafeteria_PRD.md` (Version 3.0, including section 4.1 QA acceptance checks)  
 **Scope:** One cafeteria, one lunch counter, one dining area. No ordering or payment.
 
 ## Context and requirements traceability
 
-The student page helps a student decide whether to visit now or later. It displays independent order wait, pickup wait, seating, and item availability signals. Staff maintain seating, menu, and closure; an observer records anonymous wait timings. No student sign-in is required.
+The student page helps a student decide whether to visit now or later. It displays independent order wait, pickup wait, seating, and item availability signals. Students sign in to view published data read-only. Staff sign in to manage menu (draft→publish workflow), update seating (Busy/Not busy), record timing observations via 3-button workflow, and update closure state. Pilot observer role has been removed; staff now record timing observations directly.
 
 | PRD | Technical behavior | Verification |
 |---|---|---|
-| FR-01 | Public read-only status route and responsive page; no write capability in the student client | QR/direct link, 375 CSS-pixel viewport, unauthorized write rejection |
-| FR-02 | Server calculates order wait from completed queue-entry to acceptance durations | 5 samples in 30 minutes, range, 15-minute expiry, unavailable states |
-| FR-03 | Server separately calculates acceptance to callout durations | Independent sample and expiry tests; long pickup with short order |
-| FR-04 | Authorized staff record a seating check with busy flag and time | Fresh on/off states, 15-minute expiry, failed write |
-| FR-05 | Authorized staff maintain today's item states and confirmation times | Per-item 30-minute expiry and sold-out refresh |
+| FR-01 | Authenticated student status route and responsive page; read-only access to published data; QR can lead to login | Sign-in required, 375 CSS-pixel viewport, unauthorized write rejection, cannot see unpublished drafts |
+| FR-02 | Server calculates order wait from completed queue-entry to acceptance durations (staff 3-button observations) | 5 samples in 30 minutes, range, 15-minute expiry, unavailable states |
+| FR-03 | Server separately calculates acceptance to food handover durations (staff 3-button observations; callout does NOT end wait) | Independent sample and expiry tests; long pickup with short order; handover timestamp recorded |
+| FR-04 | Authorized staff record a seating check with binary busy flag and time | Fresh on/off states, 15-minute expiry, failed write, no detailed levels |
+| FR-05 | Authorized staff manage today's menu via copy-forward draft workflow: copy yesterday's items → reset to "Not yet confirmed" → add/edit/remove → set availability (Available, Running low, Sold out) → publish. Students see only published menu. | Draft not visible to students; per-item 30-minute expiry and sold-out refresh; publish action |
 | FR-06 | Service schedule and manual closure produce closed state; independent signal failures | Closed page, no zero-minute wait, page-load and save errors |
 
 ## Current repository behavior
@@ -23,37 +23,47 @@ The repository contains planning documents only. There is no application code, d
 
 ## Proposed design
 
-Build a React frontend and a Python FastAPI backend backed by MySQL. The backend owns authorization, service-hour evaluation, freshness, and wait calculations. The frontend receives a computed snapshot; it never calculates freshness from browser time or sends writes from the public student page. Store instants in UTC, and configure the cafeteria's IANA time zone for service hours and display.
+Build a React frontend and a Python FastAPI backend backed by MySQL. The backend owns authorization, service-hour evaluation, freshness, and wait calculations. The frontend receives a computed snapshot; it never calculates freshness from browser time or sends writes from the student page. Store instants in UTC, and configure the cafeteria's IANA time zone for service hours and display.
 
-**Selected implementation stack:** React for the frontend, Python FastAPI for the backend, MySQL for persistence, and Podman to build and run OCI container images. Use a Python database migration tool such as Alembic. OIDC for staff and observer sign-in remains a proposal if a campus identity provider is available; the exact hosting service and identity provider are deployment decisions.
+**Selected implementation stack:** React for the frontend, Python FastAPI for the backend, MySQL for persistence, and Podman to build and run OCI container images. Use a Python database migration tool such as Alembic. OIDC for staff and student sign-in remains a proposal if a campus identity provider is available; the exact hosting service and identity provider are deployment decisions.
 
 ## Components and ownership
 
 | Component | Responsibility |
 |---|---|
-| React public status page | Fetch and render one snapshot, show last update times, closed and unavailable states, and a retry action on load failure |
-| React staff page | Set seating, item status, and manual closure; show save success only after backend confirmation |
-| React observer page | Record anonymous queue entry, order acceptance, and order-number callout times |
-| FastAPI status service | Evaluate schedule and closure, compute independent signals, return one consistent snapshot |
-| FastAPI write service | Validate actor role, counter scope, values, and timestamps; persist changes atomically |
-| MySQL database | Store configuration, current menu and staff confirmations, seating checks, closure state, and anonymous wait observations |
+| React student status page | Authenticated access; fetch and render one snapshot; show last update times; closed and unavailable states; retry action on load failure; read-only, cannot edit staff data or see unpublished drafts |
+| React staff dashboard | Sign in with staff role; manage menu (draft→publish workflow); update seating (Busy/Not busy); record timing observations (3 buttons); update closure; show save success only after backend confirmation |
+| FastAPI status service | Evaluate schedule and closure; compute independent signals; return one consistent snapshot for authenticated student |
+| FastAPI write service | Validate actor role (staff), counter scope, values, and timestamps; persist changes atomically |
+| MySQL database | Store configuration, current menu (draft and published states) and staff confirmations, seating checks, closure state, and staff-recorded wait observations |
 
 ## Data flow and interfaces
 
-1. The student opens `/status` from a QR code or link. The page requests `GET /api/status`. The server reads the relevant records, applies current server time, and returns the four signals plus `closed` and per-signal `updatedAt` values.
-2. Staff sign in and submit seating, item, or closure changes through authenticated write routes. The server validates the request, commits it, and returns the saved state. A failed request leaves the prior state visible with an error.
-3. The observer records three timestamps for an anonymous observation. Once acceptance is recorded, that observation contributes to order wait. Once callout is recorded, it also contributes to pickup wait. No student name, contact detail, or order number is stored.
+1. **Student flow:** The student opens `/status` from a QR code or link, completes sign-in, and the page requests `GET /api/status`. The server reads the relevant records, applies current server time, and returns the four signals plus `closed` and per-signal `updatedAt` values. Student cannot edit; cannot see unpublished menu drafts.
+
+2. **Staff menu flow:** Staff sign in and access the draft menu. They copy yesterday's items into today's unpublished draft (availability reset to "Not yet confirmed"), add/edit/remove items, set availability (Available, Running low, Sold out), and publish. The server validates, commits, and returns saved state. Draft changes are not visible to students until published.
+
+3. **Staff seating/closure flow:** Staff submit seating (binary busy flag) or closure changes through authenticated write routes. The server validates the request, commits it, and returns the saved state with timestamp. A failed request leaves the prior state visible with an error.
+
+4. **Staff timing observation flow:** Staff record timing observations by tapping three buttons per observation: **Joined Queue**, **Order Accepted**, **Food Received**. The system automatically records timestamps, prevents duplicate or out-of-order events, and calculates order wait and pickup wait separately. No manual typing of timestamps is required. Once Order Accepted is recorded, that observation contributes to order wait. Once Food Received is recorded, it also contributes to pickup wait. The order-number callout does NOT end the pickup wait — food handover does.
 
 **Proposed API contracts** (routes can be renamed without changing behavior):
 
 | Route | Access | Key input/output |
 |---|---|---|
-| `GET /api/status` | Public | Returns `closed`, `orderWait`, `pickupWait`, `seating`, `menu`, and server-generated `asOf` |
-| `PUT /api/staff/seating` | Staff | Input `busy`; returns persisted state and `checkedAt` |
-| `PUT /api/staff/menu/{itemId}` | Staff | Input `Available`, `Running low`, or `Sold out`; returns persisted state and `confirmedAt` |
-| `PUT /api/staff/closure` | Staff | Input `closed`; returns persisted state and `changedAt` |
-| `POST /api/observer/observations` | Observer | Create anonymous timing record; server validates ordered timestamps |
-| `PATCH /api/observer/observations/{id}` | Observer | Complete acceptance or callout timestamp for an existing observation |
+| `GET /api/status` | Authenticated student | Returns `closed`, `orderWait`, `pickupWait`, `seating`, `menu`, and server-generated `asOf` |
+| `POST /api/auth/login` | Public | Student or staff credentials; returns session token |
+| `POST /api/auth/logout` | Authenticated | Invalidates session |
+| `GET /api/staff/menu/draft` | Staff | Returns today's draft menu with item states including "Not yet confirmed" |
+| `POST /api/staff/menu/draft/copy-from-yesterday` | Staff | Copies yesterday's published items into today's draft; resets availability to "Not yet confirmed" |
+| `PUT /api/staff/menu/draft/{itemId}` | Staff | Input item details and availability (Available, Running low, Sold out, Not yet confirmed); returns persisted draft item |
+| `DELETE /api/staff/menu/draft/{itemId}` | Staff | Removes item from draft |
+| `POST /api/staff/menu/publish` | Staff | Publishes current draft as today's menu; returns published menu |
+| `PUT /api/staff/seating` | Staff | Input `busy` (boolean); returns persisted state and `checkedAt` |
+| `PUT /api/staff/closure` | Staff | Input `closed` (boolean); returns persisted state and `changedAt` |
+| `POST /api/staff/observations` | Staff | Create timing observation with `joinedQueueAt` timestamp (auto-recorded); returns observation ID |
+| `PATCH /api/staff/observations/{id}/accepted` | Staff | Record `orderAcceptedAt` timestamp (auto-recorded); validates sequence |
+| `PATCH /api/staff/observations/{id}/received` | Staff | Record `foodReceivedAt` timestamp (auto-recorded); validates sequence; completes observation for both wait calculations |
 
 Each status signal uses a typed state (`current`, `unavailable`, or `not_recently_confirmed`) rather than a numeric zero to represent missing data. The wait range has integer `minMinutes` and `maxMinutes` only when current. The UI uses the exact PRD messages for unavailable states.
 
@@ -63,29 +73,36 @@ Each status signal uses a typed state (`current`, `unavailable`, or `not_recentl
 |---|---|
 | CounterConfig | Counter ID, cafeteria time zone, weekly service hours, effective date; one pilot counter |
 | ManualClosure | Counter ID, closed flag, changedAt, actor ID; latest event determines staff closure |
-| MenuItem | Item ID, service date, name, status, confirmedAt, actor ID; unique per date and item ID |
-| SeatingCheck | Counter ID, busy flag, checkedAt, actor ID; latest check determines seating state |
-| WaitObservation | Random ID, counter ID, queueEnteredAt, orderAcceptedAt optional, calloutAt optional, observer ID, createdAt; enforce timestamp order |
+| MenuItemDraft | Item ID, service date, name, status (Available, Running low, Sold out, Not yet confirmed), confirmedAt, actor ID; unique per date and item ID; draft state not visible to students |
+| MenuItemPublished | Item ID, service date, name, status (Available, Running low, Sold out), confirmedAt, actor ID; unique per date and item ID; visible to students |
+| SeatingCheck | Counter ID, busy flag (boolean), checkedAt, actor ID; latest check determines seating state |
+| WaitObservation | Random ID, counter ID, joinedQueueAt, orderAcceptedAt optional, foodReceivedAt optional, staffActorID, createdAt; enforce timestamp order (joinedQueueAt ≤ orderAcceptedAt ≤ foodReceivedAt); prevent duplicate/out-of-order events |
 
 Create the MySQL schema through versioned Alembic migrations. Seed only non-sensitive local demo data. No production menu or service hours are assumed until the pilot counter and schedule are confirmed.
 
 ## Calculation rules
 
-- Evaluate order and pickup independently from completed durations with endpoints in the preceding 30 minutes. Require at least 5 qualifying observations for each.
-- Use the shortest and longest qualifying duration as the displayed range, rounded to whole minutes. The source PRD calls for a 15-minute freshness limit on each wait estimate; its `updatedAt` is the latest qualifying completed observation for that wait type. At exactly 15 minutes it is current; after 15 minutes it is unavailable.
-- Seat status is current through 15 minutes after the last check; each menu item is current through 30 minutes after its last confirmation. At the boundary it remains current; after the boundary it expires.
+- **Order wait:** Evaluate from completed durations with endpoints (joinedQueueAt → orderAcceptedAt) in the preceding 30 minutes. Require at least 5 qualifying observations. Use shortest and longest qualifying duration as displayed range, rounded to whole minutes. Freshness limit: 15 minutes after latest qualifying completed observation for order wait. At exactly 15 minutes it is current; after 15 minutes it is unavailable.
+
+- **Pickup wait:** Evaluate separately from completed durations with endpoints (orderAcceptedAt → foodReceivedAt) in the preceding 30 minutes. **Pickup wait = food handover - order acceptance**. The order-number callout does NOT end the wait — food handover does. Require at least 5 qualifying observations. Use shortest and longest qualifying duration as displayed range, rounded to whole minutes. Freshness limit: 15 minutes after latest qualifying completed observation for pickup wait. At exactly 15 minutes it is current; after 15 minutes it is unavailable. Order and pickup estimates expire independently.
+
+- **Seating:** Current through 15 minutes after the last check. At the boundary it remains current; after the boundary it expires and shows "Seating not recently checked". Binary flag only (Busy/Not busy). Detailed seating levels (Available/Limited/Full) deferred to later enhancement.
+
+- **Menu items:** Each item's availability remains current through 30 minutes after staff confirm it. At the boundary it remains current; after the boundary it expires and shows "Not recently confirmed". Staff should mark an item Sold out as soon as they learn it is unavailable.
+
 - Server time is authoritative. Reject future or out-of-order observer timestamps and implausible durations according to documented validation limits before they affect estimates. These limits are a technical review item.
+
 - Closed state takes precedence over wait presentation. A staff closure applies immediately; reopening during service hours requires staff action. Outside service hours, the counter is closed regardless of the manual state.
 
 ## Failure behavior and security
 
-Public API access is read-only. Enforce staff and observer roles server-side on every write; do not rely on hidden UI controls. If OIDC is selected, use secure, HTTP-only, same-site session cookies and CSRF protection for writes. Keep credentials and identity-provider configuration in deployment secrets. Never place a staff secret in the QR URL. Validate inputs, bound observation submissions, and rate-limit public reads and writes. Store only the observer identity needed for accountability and no student identifiers.
+Public API access requires authentication. Student role is read-only. Enforce staff role server-side on every write; do not rely on hidden UI controls. If OIDC is selected, use secure, HTTP-only, same-site session cookies and CSRF protection for writes. Keep credentials and identity-provider configuration in deployment secrets. Never place a staff secret in the QR URL. Validate inputs, bound observation submissions, and rate-limit authenticated reads and writes. Store only the staff identity needed for accountability and no student identifiers beyond authentication.
 
 Database transactions make writes all-or-nothing. Return a non-success response on validation or storage failure. The client retains the last confirmed state and shows a retryable error. If a public fetch fails, show an error and retry action rather than presenting stale values as current. If one signal has no data, keep other current signals visible.
 
 ## Observability and operations
 
-Record request failures, write failures, status computation errors, and the age and sample count of each signal. Alert the pilot owner when the page is unavailable or updates fail repeatedly. Avoid logging student identifiers or raw session tokens. Provide a simple daily check of menu setup, service schedule, and observer coverage during lunch.
+Record request failures, write failures, status computation errors, and the age and sample count of each signal. Alert the pilot owner when the page is unavailable or updates fail repeatedly. Avoid logging student identifiers or raw session tokens. Provide a simple daily check of menu setup, service schedule, and staff observation coverage during lunch.
 
 ## Rollout and rollback
 
@@ -94,25 +111,30 @@ Build versioned frontend and backend OCI images with Podman, then deploy first t
 ## Implementation slices
 
 1. **Foundation:** Create the FastAPI project, MySQL schema and Alembic migrations, clock abstraction, and pure freshness/range calculation module. Verify boundary times, independent waits, and empty-data behavior with unit tests.
-2. **Protected writes:** Add authentication integration, roles, staff and observer FastAPI routes, validation, and atomic persistence. Verify unauthorized requests, invalid timestamps, failed saves, and role limits.
-3. **Public status:** Add the FastAPI snapshot route and responsive React student page. Verify FR-01 through FR-06 end to end, including 375 CSS-pixel layout and independent signal expiry.
-4. **Pilot operations:** Add service-hour configuration, logging, Podman image builds, deployment configuration, and a controlled rollout checklist. Verify closed precedence, local time-zone boundaries, retry behavior, and rollback.
+
+2. **Authentication & Protected Writes:** Add authentication integration (OIDC or managed provider), roles (student, staff), staff FastAPI routes for menu draft management, seating, closure, and timing observations; validation, and atomic persistence. Verify unauthorized requests, invalid timestamps, failed saves, and role limits.
+
+3. **Student Status:** Add the FastAPI snapshot route and responsive React student page with authenticated access. Verify FR-01 through FR-06 end to end, including 375 CSS-pixel layout, independent signal expiry, read-only enforcement, and draft invisibility.
+
+4. **Staff Dashboard:** Add React staff dashboard with menu draft workflow (copy from yesterday → edit → publish), seating toggle, closure toggle, and 3-button timing observation UI. Verify all staff workflows end to end.
+
+5. **Pilot Operations:** Add service-hour configuration, logging, Podman image builds, deployment configuration, and a controlled rollout checklist. Verify closed precedence, local time-zone boundaries, retry behavior, and rollback.
 
 ## Test strategy
 
-Use deterministic clocks and a test database for calculations and API tests. Cover 4 versus 5 wait observations, observations just inside and outside 30 minutes, exact freshness boundaries, independent order and pickup expiry, seating and per-item expiry, closure precedence, failed writes, and unauthorized writes. Run browser checks for QR/direct link, mobile width, status refresh, and network failure. Compare displayed ranges with independently timed pilot observations as a product validation step; that is separate from software test pass/fail.
+Use deterministic clocks and a test database for calculations and API tests. Cover 4 versus 5 wait observations, observations just inside and outside 30 minutes, exact freshness boundaries, independent order and pickup expiry, seating and per-item expiry, closure precedence, failed writes, and unauthorized writes. Test menu draft workflow: copy from yesterday, edit draft, publish, verify students see only published. Test timing observation sequence validation: prevent duplicate/out-of-order events. Run browser checks for QR/direct link, sign-in flow, mobile width, status refresh, and network failure. Compare displayed ranges with independently timed pilot observations as a product validation step; that is separate from software test pass/fail.
 
 ## Alternatives and decisions
 
-React, FastAPI, MySQL, and Podman are selected by the product owner. Keep the frontend and backend in one repository with separate build contexts and versioned images. Min–max ranges follow the selected PRD default; later baseline evidence may support a more stable range method, but that would be a PRD change. OIDC is still a proposed way to avoid a project-specific password system. If campus OIDC is unavailable, choose a managed authentication provider before protected endpoints go live.
+React, FastAPI, MySQL, and Podman are selected by the product owner. Keep the frontend and backend in one repository with separate build contexts and versioned images. Min–max ranges follow the selected PRD default; later baseline evidence may support a more stable range method, but that would be a PRD change. OIDC is still a proposed way to avoid a project-specific password system. If campus OIDC is unavailable, choose a managed authentication provider before protected endpoints go live. Pilot observer role removed — staff record timing observations directly. Menu uses draft/publish workflow with copy-forward from yesterday. Seating is binary only; detailed levels deferred.
 
 ## Risks and open questions
 
 - Confirm pilot counter, lunch hours, cafeteria time zone, update owner and backup, and accuracy and staff-effort targets before running the pilot.
-- Choose hosting and the staff identity provider before production deployment.
-- Review timestamp validation limits and observer workflow with the pilot observer before implementation of timing entry.
+- Choose hosting and the staff/student identity provider before production deployment.
+- Review timestamp validation limits and staff timing workflow with pilot staff before implementation of timing entry.
 - A small manual sample may produce unstable min–max ranges; baseline observation will show whether the selected default remains useful.
 
 ## Readiness
 
-**Technical design readiness: 8/10.** The selected stack, component boundaries, data model, API behavior, calculation rules, failure handling, implementation slices, and test approach are documented. Ready to begin implementation of the foundation and public status logic. Protected writes need the identity-provider decision; production rollout needs the hosting and pilot operating details above. This is an editorial readiness assessment, not a measured test result. No product code is authorized by this design document alone.
+**Technical design readiness: 9/10.** The selected stack, component boundaries, data model, API behavior, calculation rules, failure handling, implementation slices, and test approach are documented and aligned with PRD v3.0. All four previously open items from blocker resolution are resolved: pickup wait endpoint (food handover), binary seating, staff 3-button timing workflow, and menu draft/publish workflow. Ready to begin implementation of foundation and authentication. Protected writes need the identity-provider decision; production rollout needs the hosting and pilot operating details above. This is an editorial readiness assessment, not a measured test result. No product code is authorized by this design document alone.

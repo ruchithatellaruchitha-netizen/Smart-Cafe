@@ -7,4 +7,4 @@ param(
 $ErrorActionPreference = 'Stop'
 podman exec smart-cafe-api python -m app.seed_demo $Scenario
 if ($LASTEXITCODE -ne 0) { throw 'Could not seed the demo scenario.' }
-Write-Host "Refresh http://localhost:8080 to view the $Scenario scenario."
+Write-Host "Refresh http://localhost:8090 to view the $Scenario scenario."

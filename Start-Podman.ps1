@@ -1,12 +1,12 @@
 param(
-    [int]$Port = 8080,
+    [int]$Port = 8090,
     [string]$DbPassword = 'local-demo-password',
-    [string]$RootPassword = 'local-demo-root-password'
+    [string]$RootPassword = 'local-demo-root-password',
+    [string]$Volume = 'smart-cafe-mysql-trd'
 )
 
 $ErrorActionPreference = 'Stop'
 $network = 'smart-cafe-local'
-$volume = 'smart-cafe-mysql'
 $db = 'smart-cafe-db'
 $api = 'smart-cafe-api'
 $web = 'smart-cafe-web'
@@ -33,8 +33,8 @@ if ($networks -notcontains $network) {
 
 $volumes = @(podman volume ls --format '{{.Name}}')
 Assert-Podman
-if ($volumes -notcontains $volume) {
-    podman volume create $volume | Out-Null
+if ($volumes -notcontains $Volume) {
+    podman volume create $Volume | Out-Null
     Assert-Podman
 }
 
@@ -43,7 +43,7 @@ Assert-Podman
 podman build -t localhost/smart-cafe-frontend:dev -f frontend/Containerfile frontend
 Assert-Podman
 
-podman run -d --name $db --network $network --network-alias db -v "${volume}:/var/lib/mysql" `
+podman run -d --name $db --network $network --network-alias db -v "${Volume}:/var/lib/mysql" `
     -e MYSQL_DATABASE=smart_cafeteria -e MYSQL_USER=cafeteria `
     -e "MYSQL_PASSWORD=$DbPassword" -e "MYSQL_ROOT_PASSWORD=$RootPassword" `
     docker.io/library/mysql:8.4 | Out-Null
@@ -59,7 +59,7 @@ if (-not $ready) { throw 'MySQL did not become ready. Run podman logs smart-cafe
 
 $databaseUrl = "mysql+pymysql://cafeteria:${DbPassword}@db:3306/smart_cafeteria"
 podman run --rm --network $network -e "DATABASE_URL=$databaseUrl" `
-    localhost/smart-cafe-backend:dev python -m app.init_db
+    localhost/smart-cafe-backend:dev alembic upgrade head
 Assert-Podman
 
 podman run --rm --network $network -e "DATABASE_URL=$databaseUrl" `
@@ -67,11 +67,13 @@ podman run --rm --network $network -e "DATABASE_URL=$databaseUrl" `
 Assert-Podman
 
 podman run -d --name $api --network $network --network-alias backend `
-    -e "DATABASE_URL=$databaseUrl" -e DEMO_MODE=1 localhost/smart-cafe-backend:dev | Out-Null
+    -e "DATABASE_URL=$databaseUrl" -e DEMO_MODE=1 `
+    localhost/smart-cafe-backend:dev | Out-Null
 Assert-Podman
 podman run -d --name $web --network $network -p "127.0.0.1:${Port}:8080" `
     localhost/smart-cafe-frontend:dev | Out-Null
 Assert-Podman
 
 Write-Host "Smart Cafe: http://localhost:$Port"
+Write-Host 'Demo accounts: staff / staff-demo-pass and student / student-demo-pass'
 Write-Host 'Stop with ./Stop-Podman.ps1'

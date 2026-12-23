@@ -1,181 +1,172 @@
-"""Unit tests for the cafeteria calculations module.
+"""Deterministic unit tests for TRD calculation rules."""
 
-These tests verify the calculation rules from the TRD:
-- Order wait: from queue entry to order acceptance
-- Pickup wait: from order acceptance to callout
-- Seating check freshness: 15 minutes
-- Menu item freshness: 30 minutes
-- Min 5 observations in preceding 30 minutes for wait ranges
-- Shortest/longest qualifying duration as range, rounded to whole minutes
-- Signals use typed state: current, unavailable, or not_recently_confirmed
-"""
+from datetime import datetime, timedelta, timezone
 
 import pytest
-from datetime import datetime, timezone, timedelta
 
-from backend.app.calculations import (
+from app.calculations import (
+    compute_menu_item_status,
     compute_order_wait,
     compute_pickup_wait,
     compute_seating_check,
-    compute_menu_item_status,
 )
 
 
-def _now():
-    return datetime.now(timezone.utc)
+NOW = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
 
 
-# ── Order Wait Tests ──────────────────────────────────────────────────
-
-@pytest.mark.order_wait
-def test_order_wait_with_5_observations():
-    """5 qualifying observations should produce a current order wait."""
-    now = _now()
-    obs = [
-        {"queue_entered_at": now - timedelta(minutes=5), "order_accepted_at": now - timedelta(minutes=3)},
-        {"queue_entered_at": now - timedelta(minutes=8), "order_accepted_at": now - timedelta(minutes=5)},
-        {"queue_entered_at": now - timedelta(minutes=12), "order_accepted_at": now - timedelta(minutes=7)},
-        {"queue_entered_at": now - timedelta(minutes=15), "order_accepted_at": now - timedelta(minutes=9)},
-        {"queue_entered_at": now - timedelta(minutes=20), "order_accepted_at": now - timedelta(minutes=11)},
-    ]
-    result = compute_order_wait(obs, now)
-    assert result["state"] == "current"
-    assert result["min_minutes"] is not None
-    assert result["max_minutes"] is not None
-    assert "Order wait" in result["message"]
+def obs(joined_minutes_ago, accepted_minutes_ago=None, received_minutes_ago=None, **extra):
+    data = {
+        "joinedQueueAt": NOW - timedelta(minutes=joined_minutes_ago) if joined_minutes_ago is not None else None,
+        "orderAcceptedAt": NOW - timedelta(minutes=accepted_minutes_ago) if accepted_minutes_ago is not None else None,
+        "foodReceivedAt": NOW - timedelta(minutes=received_minutes_ago) if received_minutes_ago is not None else None,
+    }
+    data.update(extra)
+    return data
 
 
-@pytest.mark.order_wait
-def test_order_wait_fewer_than_5():
-    """Fewer than 5 observations should show unavailable."""
-    now = _now()
-    obs = [
-        {"queue_entered_at": now - timedelta(minutes=5), "order_accepted_at": now - timedelta(minutes=3)},
-        {"queue_entered_at": now - timedelta(minutes=8), "order_accepted_at": now - timedelta(minutes=5)},
-    ]
-    result = compute_order_wait(obs, now)
-    assert result["state"] in ("unavailable", "not_recently_confirmed")
-    assert "unavailable" in result["message"].lower()
-
-
-@pytest.mark.order_wait
-def test_order_wait_within_freshness():
-    """Fresh observations (within 15 min) should show current state."""
-    now = _now()
-    obs = [
-        {"queue_entered_at": now - timedelta(minutes=5), "order_accepted_at": now - timedelta(minutes=3)},
-    ]
-    result = compute_order_wait(obs, now)
-    # Single obs < 5, but should be fresh
-    assert result["state"] in ("unavailable", "not_recently_confirmed")
-
-
-@pytest.mark.order_wait
-def test_order_wait_stale():
-    """Stale observations (beyond 30 min) should show unavailable."""
-    now = _now()
-    obs = [
-        {"queue_entered_at": now - timedelta(minutes=40), "order_accepted_at": now - timedelta(minutes=30)},
-    ]
-    result = compute_order_wait(obs, now)
-    assert "unavailable" in result["message"].lower()
-
-
-# ── Pickup Wait Tests ─────────────────────────────────────────────────
-
-@pytest.mark.pickup_wait
-def test_pickup_wait_with_5_observations():
-    """5 qualifying observations should produce a current pickup wait."""
-    now = _now()
-    obs = [
-        {"order_accepted_at": now - timedelta(minutes=5), "callout_at": now - timedelta(minutes=2)},
-        {"order_accepted_at": now - timedelta(minutes=8), "callout_at": now - timedelta(minutes=4)},
-        {"order_accepted_at": now - timedelta(minutes=12), "callout_at": now - timedelta(minutes=7)},
-        {"order_accepted_at": now - timedelta(minutes=15), "callout_at": now - timedelta(minutes=10)},
-        {"order_accepted_at": now - timedelta(minutes=20), "callout_at": now - timedelta(minutes=14)},
-    ]
-    result = compute_pickup_wait(obs, now)
-    assert result["state"] == "current"
-    assert result["min_minutes"] is not None
-    assert result["max_minutes"] is not None
-    assert "Pickup wait" in result["message"]
-
-
-@pytest.mark.pickup_wait
-def test_pickup_wait_short_order_long_pickup():
-    """Short order wait can coexist with long pickup wait."""
-    now = _now()
-    obs = [
-        # Short order wait (2-3 min)
-        {"queue_entered_at": now - timedelta(minutes=3), "order_accepted_at": now - timedelta(minutes=1)},
-        {"queue_entered_at": now - timedelta(minutes=4), "order_accepted_at": now - timedelta(minutes=2)},
-        # Long pickup wait (10-15 min)
-        {"order_accepted_at": now - timedelta(minutes=15), "callout_at": now - timedelta(minutes=5)},
-        {"order_accepted_at": now - timedelta(minutes=16), "callout_at": now - timedelta(minutes=6)},
-        {"order_accepted_at": now - timedelta(minutes=17), "callout_at": now - timedelta(minutes=7)},
-        {"order_accepted_at": now - timedelta(minutes=18), "callout_at": now - timedelta(minutes=8)},
-        {"order_accepted_at": now - timedelta(minutes=19), "callout_at": now - timedelta(minutes=9)},
-    ]
-    result = compute_order_wait(obs, now)
-    assert result["state"] == "current"
-
-
-# ── Seating Check Tests ───────────────────────────────────────────────
-
-@pytest.mark.seating
-def test_seating_check_fresh():
-    """Seating check within 15 minutes should be current."""
-    now = _now()
-    checks = [{"checkedAt": now - timedelta(minutes=5), "busy": True}]
-    result = compute_seating_check(checks, now)
-    assert result["state"] == "current"
-    assert result["busy"] is True
-
-
-@pytest.mark.seating
-def test_seating_check_expired():
-    """Seating check beyond 15 minutes should be unavailable."""
-    now = _now()
-    checks = [{"checkedAt": now - timedelta(minutes=20), "busy": False}]
-    result = compute_seating_check(checks, now)
+def test_order_wait_requires_five_observations():
+    four = [obs(10 + i, 8 + i) for i in range(4)]
+    result = compute_order_wait(four, NOW)
     assert result["state"] == "unavailable"
+    assert result["minMinutes"] is None
+    assert result["message"] == "Order wait unavailable"
 
-
-@pytest.mark.seating
-def test_seating_check_boundary():
-    """At exactly 15 minutes, seating should still be current."""
-    now = _now()
-    checks = [{"checkedAt": now - timedelta(minutes=15), "busy": True}]
-    result = compute_seating_check(checks, now)
-    # At exactly 15 minutes it is current per TRD
+    five = [obs(10 + i, 8 + i) for i in range(5)]
+    result = compute_order_wait(five, NOW)
     assert result["state"] == "current"
+    assert (result["minMinutes"], result["maxMinutes"]) == (2, 2)
 
 
-# ── Menu Item Tests ───────────────────────────────────────────────────
-
-@pytest.mark.menu
-def test_menu_item_fresh():
-    """Menu item confirmed within 30 minutes should be current."""
-    now = _now()
-    items = [{"id": 1, "name": "Veg Meal", "status": "Available", "confirmedAt": now - timedelta(minutes=10)}]
-    result = compute_menu_item_status(items, now)
+def test_order_wait_range_and_rounding():
+    observations = [
+        obs(5, 3),    # 2 min
+        obs(9, 5),    # 4 min
+        obs(12, 8),   # 4 min
+        obs(15, 11),  # 4 min
+        obs(20, 13),  # 7 min
+    ]
+    result = compute_order_wait(observations, NOW)
     assert result["state"] == "current"
+    assert (result["minMinutes"], result["maxMinutes"]) == (2, 7)
+    assert result["updatedAt"] == NOW - timedelta(minutes=3)
 
 
-@pytest.mark.menu
-def test_menu_item_expired():
-    """Menu item beyond 30 minutes should be not_recently_confirmed."""
-    now = _now()
-    items = [{"id": 1, "name": "Veg Meal", "status": "Available", "confirmedAt": now - timedelta(minutes=35)}]
-    result = compute_menu_item_status(items, now)
-    assert result["state"] != "current"
-    assert any(i["status"] == "Not recently confirmed" for i in result["items"])
+def test_order_wait_window_boundary_inclusive():
+    observations = [obs(30, 14) for _ in range(5)]
+    assert compute_order_wait(observations, NOW)["state"] == "current"
+
+    outside = [obs(30, 14) for _ in range(4)] + [obs(30 + 1 / 60, 14)]
+    assert compute_order_wait(outside, NOW)["state"] == "unavailable"
 
 
-@pytest.mark.menu
-def test_menu_item_no_confirmation():
-    """Menu item with no confirmation should show not_recently_confirmed."""
-    now = _now()
-    items = [{"id": 1, "name": "Veg Meal"}]
-    result = compute_menu_item_status(items, now)
-    assert any(i["status"] == "Not recently confirmed" for i in result["items"])
+def test_order_wait_freshness_boundary():
+    fresh_boundary = [obs(28, 15) for _ in range(5)]
+    assert compute_order_wait(fresh_boundary, NOW)["state"] == "current"
+
+    stale = [obs(28, 15 + 1 / 60) for _ in range(5)]
+    result = compute_order_wait(stale, NOW)
+    assert result["state"] == "unavailable"
+    assert result["minMinutes"] is None
+
+
+def test_pickup_wait_uses_food_received_not_callout():
+    callout_only = [obs(10, 8, None, calloutAt=NOW - timedelta(minutes=1)) for _ in range(5)]
+    result = compute_pickup_wait(callout_only, NOW)
+    assert result["state"] == "unavailable"
+    assert result["message"] == "Pickup wait unavailable"
+
+
+def test_short_order_and_long_pickup_are_independent():
+    observations = []
+    # Five fresh short order samples (completed to acceptance only).
+    for duration, accepted in zip((2, 3, 3, 4, 5), (1, 2, 3, 4, 5)):
+        observations.append(obs(accepted + duration, accepted))
+    # Five fresh long pickup samples, accepted 10 minutes ago and received now-ish.
+    for i in range(5):
+        received = 1 + i
+        accepted = received + 10
+        observations.append(obs(accepted + 2, accepted, received))
+
+    order = compute_order_wait(observations, NOW)
+    pickup = compute_pickup_wait(observations, NOW)
+    assert order["state"] == "current"
+    assert (order["minMinutes"], order["maxMinutes"]) == (2, 5)
+    assert pickup["state"] == "current"
+    assert (pickup["minMinutes"], pickup["maxMinutes"]) == (10, 10)
+
+
+def test_order_and_pickup_expire_independently():
+    observations = [obs(10 + i, 8 + i) for i in range(5)]  # fresh order samples
+    # Pickup samples completed 16 minutes ago, still inside 30-minute window.
+    for i in range(5):
+        received = 16 + i
+        accepted = received + 8
+        observations.append(obs(accepted + 2, accepted, received))
+
+    assert compute_order_wait(observations, NOW)["state"] == "current"
+    assert compute_pickup_wait(observations, NOW)["state"] == "unavailable"
+
+
+def test_pickup_freshness_boundary():
+    boundary = [obs(30, 28, 15) for _ in range(5)]
+    assert compute_pickup_wait(boundary, NOW)["state"] == "current"
+
+    stale = [obs(30, 28, 15 + 1 / 60) for _ in range(5)]
+    assert compute_pickup_wait(stale, NOW)["state"] == "unavailable"
+
+
+def test_negative_and_implausible_durations_are_ignored():
+    negative = [obs(5, 8) for _ in range(5)]
+    assert compute_order_wait(negative, NOW)["state"] == "unavailable"
+
+    too_long = [obs(200, 1) for _ in range(5)]
+    assert compute_order_wait(too_long, NOW)["state"] == "unavailable"
+
+
+def test_future_observations_are_ignored():
+    future = [{"joinedQueueAt": NOW + timedelta(minutes=1), "orderAcceptedAt": NOW + timedelta(minutes=2)} for _ in range(5)]
+    assert compute_order_wait(future, NOW)["state"] == "unavailable"
+
+
+def test_empty_observations():
+    assert compute_order_wait([], NOW)["state"] == "unavailable"
+    assert compute_pickup_wait([], NOW)["state"] == "unavailable"
+
+
+def test_seating_fresh_boundary_and_expiry():
+    fresh = compute_seating_check([{"checkedAt": NOW - timedelta(minutes=15), "busy": True}], NOW)
+    assert fresh["state"] == "current"
+    assert fresh["busy"] is True
+    assert fresh["message"] == "Seating busy"
+
+    not_busy = compute_seating_check([{"checkedAt": NOW - timedelta(minutes=1), "busy": False}], NOW)
+    assert not_busy["message"] == "Seating not busy"
+
+    expired = compute_seating_check([{"checkedAt": NOW - timedelta(minutes=15, seconds=1), "busy": True}], NOW)
+    assert expired["state"] == "not_recently_confirmed"
+    assert expired["message"] == "Seating not recently checked"
+
+    empty = compute_seating_check([], NOW)
+    assert empty["state"] == "unavailable"
+    assert empty["message"] == "Seating not recently checked"
+
+
+def test_menu_item_freshness_and_boundary():
+    items = [
+        {"id": 1, "name": "Veg Meal", "status": "Available", "confirmedAt": NOW - timedelta(minutes=30)},
+        {"id": 2, "name": "Fruit Bowl", "status": "Sold out", "confirmedAt": NOW - timedelta(minutes=30, seconds=1)},
+        {"id": 3, "name": "Pasta", "status": "Running low", "confirmedAt": None},
+    ]
+    result = compute_menu_item_status(items, NOW)
+    assert result["items"][0]["status"] == "Available"
+    assert result["items"][0]["state"] == "current"
+    assert result["items"][1]["status"] == "Not recently confirmed"
+    assert result["items"][1]["state"] == "not_recently_confirmed"
+    assert result["items"][2]["status"] == "Not recently confirmed"
+
+
+def test_menu_empty():
+    result = compute_menu_item_status([], NOW)
+    assert result["state"] == "unavailable"
+    assert result["items"] == []
