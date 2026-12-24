@@ -67,7 +67,132 @@ Students have short lunch breaks and can't tell before walking over how long it 
 
 ---
 
+# 6. GenAI Chatbot Enhancement (Additive Feature)
+
+**Version 3.1 · GenAI Chatbot Enhancement · 2026-12-23**
+
+## 6.1 Problem
+Students often want to know what's available for lunch but may have specific customization questions about menu items. A conversational assistant can help students understand menu options and customization possibilities without requiring staff interaction for every query.
+
+## 6.2 Frozen Scope (Additive)
+
+**In scope for chatbot:**
+- Student-facing conversational assistant that answers menu questions
+- Retrieves today's published menu via the existing cafeteria menu API
+- Supports follow-up questions about customizing specific available items
+- Explains whether requested customization is confirmed supported or not
+- Provides practical next steps (e.g., request at cafeteria counter)
+- Maintains conversational context within a session
+- Preserves read-only student view; does not change staff permissions
+- Does not handle ordering, payments, or reservations
+
+**Out of scope for chatbot:**
+- Actual ordering or payment processing
+- Submitting customization requests to staff records
+- Modifying staff data or menu state
+- Inventory predictions or AI-based recommendations
+- Any changes to existing FR-01 through FR-06 requirements
+- Browsing unpublished drafts or yesterday's menu
+
+## 6.3 Requirements
+
+| ID | Requirement | Pass condition |
+|---|---|---|
+| FR-07 | Student can ask the chatbot "What is available today?" | Chatbot calls the existing cafeteria menu API and returns today's published menu items with current availability status conversationally |
+| FR-08 | Student can ask follow-up questions about customizing a specific available item | Chatbot explains whether the customization is confirmed supported, unsupported, or not confirmed; provides practical next steps |
+| FR-09 | Conversational context is maintained within a session | Chatbot understands references like "Can I get that without onions?" when the item is clear from context; asks which item when ambiguous |
+
+## 6.4 Acceptance Criteria
+
+| ID | QA pass checks |
+|---|---|
+| FR-07 | Student opens chatbot, asks "What is available today?", and receives today's published menu items with availability status (Available/Running low/Sold out) in conversational format |
+| FR-07 | Chatbot does not present yesterday's stock or unpublished draft items as current |
+| FR-08 | Student selects an available item and asks about customization; chatbot correctly distinguishes: supported (explains how), unsupported (asks staff), not confirmed (asks staff) |
+| FR-08 | Chatbot never invents customization feasibility, ingredients, prices, or stock status |
+| FR-08 | When item is sold out, chatbot states this and suggests checking other available items |
+| FR-09 | Student can say "Can I get the sandwich without onions?" and chatbot references the sandwich from prior menu query |
+| FR-09 | When item is ambiguous, chatbot asks "Which item are you referring to?" |
+| FR-09 | Conversational context persists across multiple turns in the same session |
+
+## 6.5 Role Boundaries
+
+- The chatbot is a **student-facing information assistant only**
+- Does not change staff permissions or the existing read-only Student View preview (FR-01)
+- Does not modify menu state, availability, or staff records
+- All customization decisions require staff confirmation at the counter
+- Does not handle ordering, payments, or reservations (out of scope per existing PRD)
+
+## 6.6 Unknowns (Requiring Future Resolution)
+
+- Who defines and maintains supported customization options: cafeteria staff or predefined policy?
+- Does "remaining steps" mean counter-only instructions, or should a future version support submitting customization requests?
+- What should the UI communicate if there is no published menu, stale status, or unavailable chatbot service?
+
+---
+
 # Appendix A: PRD Health Summary (Post-Blocker-Resolution Refinement)
+
+## Changes Applied (RESOLVED_FROM_MEETING)
+
+| Finding | Meeting Source | PRD Change |
+|---|---|---|
+| Student access model | 2026-12-21 transcript: "Student - Signs in with the student role" | FR-01: Changed from QR-accessible without sign-in to authenticated view-only (QR can lead to login) |
+| Pilot observer role | 2026-12-21 transcript: "Staff - Records timing observations... system calculates order and pickup waits separately" | FR-02/03: Replaced pilot observer with staff recording timing observations; system calculates waits |
+| Menu workflow | 2026-12-21 transcript: "Staff - Copies yesterday's menu items into today's unpublished draft; resets copied item availability to Not yet confirmed... publishes the menu" | FR-05: Added copy-forward draft/edit/publish workflow with availability reset |
+| Student read-only | 2026-12-21 transcript: "Student - Has read-only access: cannot edit staff data or see unpublished drafts" | FR-01, FR-05 QA: Explicit read-only enforcement for students |
+| Staff sign-in | 2026-12-21 transcript: "Cafeteria Staff - Signs in with the staff role" | Added staff sign-in requirement; aligned with existing app having staff dashboard placeholder |
+| Application alignment | 2026-12-21 transcript: "Existing application... React/FastAPI/MySQL" | Noted in readiness scorecard; PRD now reflects existing tech stack |
+| **Pickup wait end condition** | **2026-12-22 blocker resolution: "Pickup wait = actual food handover time − order acceptance time. Staff records the handover; the callout does not end the wait."** | **FR-03: Updated pickup wait definition from "order-number callout" to "food handover"; updated QA check FR-03 accordingly** |
+| **Crowd-level reporting** | **2026-12-22 blocker resolution: "Staff reports Busy / Not busy. Detailed seating availability is deferred to a later enhancement."** | **FR-04: Simplified seating to binary Busy/Not busy flag; deferred detailed seating levels to later enhancement; updated scope and QA** |
+| **Staff timing workflow** | **2026-12-22 blocker resolution: "Staff taps 3 buttons: Joined Queue, Order Accepted, Food Received. System auto-records timestamps, prevents duplicate/out-of-order events, calculates order/pickup waits separately. No manual typing."** | **Section 3 (Staff behavior): Added explicit 3-button workflow; FR-02/FR-03: Clarified system auto-records timestamps and prevents invalid sequences** |
+| **TRD alignment** | **2026-12-22 blocker resolution: "TRD alignment is a follow-up action, not an unresolved product requirement."** | **Readiness section: Confirmed TRD alignment as post-PRD follow-up; removed from open items** |
+| **GenAI chatbot enhancement** | **2026-12-23 transcript: "Add a student-facing GenAI chatbot"** | **Added FR-07, FR-08, FR-09 with acceptance criteria; preserved all earlier FR-01 through FR-06 requirements** |
+
+## Still Open (STILL_OPEN - Require Live Refinement)
+
+| Finding | Reason | Next Step |
+|---|---|---|
+| *None — all previously open items resolved* | All four blockers from the 2026-12-22 meeting have been resolved and incorporated | Proceed to TRD alignment with tech-lead-orchestrator |
+| **GenAI chatbot customization policy** | **Who defines supported customization options: staff or policy?** | **Resolve in next refinement cycle; document decision and update FR-08 acceptance criteria** |
+| **Chatbot UI/stale status handling** | **What communicates if no published menu, stale status, or unavailable service?** | **Address in TRD; define error states and fallback UI** |
+
+---
+
+# Appendix B: Readiness Scorecard
+
+| Dimension | Score (1-10) | Notes |
+|---|---|---|
+| Problem clarity | 10 | Unchanged |
+| Scope boundaries | 10 | Updated for authenticated access, staff observations, binary seating, deferred seating levels, GenAI chatbot additive feature |
+| User roles | 10 | Two roles defined; pilot observer removed; staff timing workflow clarified; chatbot as student-facing assistant |
+| Functional requirements | 10 | All FRs updated; FR-07, FR-08, FR-09 added; all 4 previously open items resolved |
+| Acceptance criteria | 10 | QA checks updated for auth, draft workflow, staff observations, pickup wait endpoint, binary seating, chatbot |
+| Non-functional requirements | 8 | Tech stack noted; performance targets pending (non-blocking for pilot) |
+| Pilot/operational plan | 9 | Baseline and validation steps defined; all decisions resolved; chatbot integration noted |
+| Stakeholder alignment | 10 | Meeting decisions and blocker resolutions captured; no remaining open items (except chatbot policy questions) |
+| **Overall** | **9/10** | Ready for TRD alignment with tech-lead-orchestrator; chatbot refinement as additive feature |
+
+---
+
+# Appendix C: Version History
+
+## Version 3.1 (2026-12-23) - GenAI Chatbot Enhancement
+- **Source:** SmartCafe_GenAI_Chatbot_Enhancement_Transcript_2026-12-23.md (meeting 2026-12-23)
+- **Changes:**
+  - Added FR-07: Student can ask chatbot "What is available today?"
+  - Added FR-08: Follow-up customization questions with supported/unsupported/not confirmed distinction
+  - Added FR-09: Conversational context maintenance within session
+  - Added acceptance criteria for all three new requirements
+  - Added 6.4-6.6 sections with QA checks, role boundaries, and unknowns
+  - Preserved all earlier approved requirements FR-01 through FR-06
+  - Updated PRD Health Summary with chatbot enhancement citation
+  - Updated Readiness Scorecard with chatbot feature
+  - Added Version History entry
+
+## Version 3.0 (2026-12-22) - Blocker Resolution Refinement
+- **Source:** SmartCafe_PRD_Blocker_Resolution_2026-12-22.md (meeting 2026-12-22) + SmartCafe_Discussion_Transcript_2026-12-21.md (meeting 2026-12-21)
+- **Changes:** (same as original document, see appendices for full changelog)
 
 ## Changes Applied (RESOLVED_FROM_MEETING)
 

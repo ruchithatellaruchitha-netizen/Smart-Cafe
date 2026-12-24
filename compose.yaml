@@ -35,6 +35,10 @@ services:
       DATABASE_URL: mysql+pymysql://cafeteria:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@db:3306/smart_cafeteria
       CAFETERIA_TZ: ${CAFETERIA_TZ:-Asia/Kolkata}
       DEMO_MODE: "1"
+      CHATBOT_LLM_BASE_URL: ${CHATBOT_LLM_BASE_URL:-}
+      CHATBOT_LLM_API_KEY: ${CHATBOT_LLM_API_KEY:-}
+      CHATBOT_LLM_MODEL: ${CHATBOT_LLM_MODEL:-}
+      CHATBOT_CUSTOMIZATION_POLICY: ${CHATBOT_CUSTOMIZATION_POLICY:-}
     depends_on:
       db-init:
         condition: service_completed_successfully

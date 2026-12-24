@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
@@ -13,6 +14,8 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from .chatbot import build_chat_reply
+from .llm import LlmUnavailable, generate_llm_reply
 from .auth import (
     clear_session_cookie,
     create_session,
@@ -31,6 +34,11 @@ from .calculations import (
 )
 from .clock import get_now
 from .config import (
+    CHATBOT_CUSTOMIZATION_POLICY,
+    CHATBOT_LLM_API_KEY,
+    CHATBOT_LLM_BASE_URL,
+    CHATBOT_LLM_MODEL,
+    CHATBOT_LLM_TIMEOUT_SECONDS,
     DATABASE_URL,
     DEMO_MODE,
     MAX_ORDER_WAIT_MINUTES,
@@ -54,7 +62,14 @@ from .models import (
     User,
     WaitObservation,
 )
-from .schemas import ClosureUpdate, DraftItemCreate, DraftItemUpdate, LoginRequest, SeatingUpdate
+from .schemas import (
+    ChatMessageRequest,
+    ClosureUpdate,
+    DraftItemCreate,
+    DraftItemUpdate,
+    LoginRequest,
+    SeatingUpdate,
+)
 from .services import is_open_by_schedule, local_date
 
 logger = logging.getLogger("smartcafe")
@@ -347,6 +362,144 @@ def get_status(
     except Exception:
         logger.exception("Status computation failed")
         raise HTTPException(status_code=500, detail="Could not calculate cafeteria status")
+
+
+# ── Student chatbot ─────────────────────────────────────────────────
+
+_CHAT_SESSIONS: Dict[Any, Dict[str, Any]] = {}
+_CHAT_SESSION_LIMIT = 500
+_CHAT_HISTORY_LIMIT = 10
+_LLM_RETRY_AFTER = {"until": 0.0}
+_LLM_COOLDOWN_SECONDS = 60.0
+
+
+def _chat_session(session_key: Any) -> Dict[str, Any]:
+    state = _CHAT_SESSIONS.get(session_key)
+    if state is None:
+        if len(_CHAT_SESSIONS) >= _CHAT_SESSION_LIMIT:
+            _CHAT_SESSIONS.pop(next(iter(_CHAT_SESSIONS)), None)
+        state = {"context": {}, "history": []}
+        _CHAT_SESSIONS[session_key] = state
+    return state
+
+
+def _published_menu_for_chat(db: Session, now: datetime) -> Dict[str, Any]:
+    """Return today's published menu with server freshness applied."""
+    counter = _find_counter(db)
+    if counter is None:
+        return {
+            "serviceDate": local_date(now, TIMEZONE).isoformat(),
+            "menu": {"state": "unavailable", "items": []},
+        }
+    timezone_name = _timezone(counter)
+    today = local_date(now, timezone_name)
+    menu_items = (
+        db.query(MenuItemPublished)
+        .filter(
+            MenuItemPublished.counter_id == counter.id,
+            MenuItemPublished.service_date == today,
+        )
+        .order_by(MenuItemPublished.id)
+        .all()
+    )
+    menu = compute_menu_item_status(
+        [
+            {
+                "id": item.id,
+                "name": item.name,
+                "status": item.status,
+                "confirmedAt": item.confirmed_at,
+            }
+            for item in menu_items
+        ],
+        now,
+        freshness_minutes=MENU_ITEM_FRESHNESS_MINUTES,
+    )
+    return {"serviceDate": today.isoformat(), "menu": _menu_json(menu)}
+
+
+@app.get("/api/chatbot/status")
+def get_chatbot_status(
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+    now: datetime = Depends(get_now),
+):
+    """Return today's published menu and freshness for the student chatbot."""
+    try:
+        snapshot = _published_menu_for_chat(db, now)
+        return {
+            "serviceDate": snapshot["serviceDate"],
+            "asOf": _iso(now),
+            "state": snapshot["menu"]["state"],
+            "items": snapshot["menu"]["items"],
+        }
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Chatbot status failed")
+        raise HTTPException(status_code=500, detail="Could not load the chatbot menu")
+
+
+@app.post("/api/chatbot/message")
+def send_chatbot_message(
+    payload: ChatMessageRequest,
+    request: Request,
+    _user: User = Depends(require_authenticated_csrf),
+    db: Session = Depends(get_db),
+    now: datetime = Depends(get_now),
+):
+    """Reply to one student message. Read-only: never writes to the database."""
+    try:
+        snapshot = _published_menu_for_chat(db, now)
+        menu = snapshot["menu"]
+        state = _chat_session(getattr(request.state.auth_session, "id", None))
+        reply, updated_context = build_chat_reply(
+            payload.message, menu, state["context"], CHATBOT_CUSTOMIZATION_POLICY
+        )
+        source = "rules"
+        if (
+            CHATBOT_LLM_BASE_URL
+            and CHATBOT_LLM_MODEL
+            and time.monotonic() >= _LLM_RETRY_AFTER["until"]
+        ):
+            try:
+                llm_reply = generate_llm_reply(
+                    payload.message,
+                    menu,
+                    reply,
+                    state["history"],
+                    base_url=CHATBOT_LLM_BASE_URL,
+                    api_key=CHATBOT_LLM_API_KEY,
+                    model=CHATBOT_LLM_MODEL,
+                    timeout=CHATBOT_LLM_TIMEOUT_SECONDS,
+                )
+            except LlmUnavailable:
+                # Skip the LLM for a short time so each message stays fast.
+                llm_reply = None
+                _LLM_RETRY_AFTER["until"] = time.monotonic() + _LLM_COOLDOWN_SECONDS
+            if llm_reply:
+                reply = llm_reply
+                source = "llm"
+        state["context"] = updated_context
+        state["history"] = (
+            state["history"]
+            + [
+                {"role": "user", "content": payload.message},
+                {"role": "assistant", "content": reply},
+            ]
+        )[-_CHAT_HISTORY_LIMIT:]
+        return {
+            "reply": reply,
+            "source": source,
+            "asOf": _iso(now),
+            "serviceDate": snapshot["serviceDate"],
+            "menu": menu,
+        }
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Chatbot reply failed")
+        raise HTTPException(status_code=500, detail="Chatbot service is unavailable. Try again.")
 
 
 # ── Staff menu draft and publish ─────────────────────────────────────

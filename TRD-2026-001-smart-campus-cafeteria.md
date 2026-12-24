@@ -120,6 +120,19 @@ Build versioned frontend and backend OCI images with Podman, then deploy first t
 
 5. **Pilot Operations:** Add service-hour configuration, logging, Podman image builds, deployment configuration, and a controlled rollout checklist. Verify closed precedence, local time-zone boundaries, retry behavior, and rollback.
 
+6. **GenAI Chatbot Enhancement** (Additive):
+   - Add `GET /api/chatbot/status` endpoint accessible to authenticated students
+   - Frontend chatbot component that calls the backend status endpoint to retrieve today's published menu
+   - Backend retrieves menu data from the existing MenuItemPublished table via the menu API
+   - Support multi-turn conversation: students can ask about specific items and customizations
+   - Chatbot explains whether customization is supported, unsupported, or not confirmed
+   - Provide practical next steps (e.g., "Request at cafeteria counter")
+   - Maintain conversational context within student session
+   - Never invent customization feasibility, ingredients, prices, or stock status
+   - Preserve read-only student view; does not modify any staff data or menu state
+   - UI communicates if no published menu, stale status, or unavailable service
+   - Test coverage: menu retrieval, item availability states, customization question responses, conversation context persistence, error states for missing/stale menu
+
 ## Test strategy
 
 Use deterministic clocks and a test database for calculations and API tests. Cover 4 versus 5 wait observations, observations just inside and outside 30 minutes, exact freshness boundaries, independent order and pickup expiry, seating and per-item expiry, closure precedence, failed writes, and unauthorized writes. Test menu draft workflow: copy from yesterday, edit draft, publish, verify students see only published. Test timing observation sequence validation: prevent duplicate/out-of-order events. Run browser checks for QR/direct link, sign-in flow, mobile width, status refresh, and network failure. Compare displayed ranges with independently timed pilot observations as a product validation step; that is separate from software test pass/fail.

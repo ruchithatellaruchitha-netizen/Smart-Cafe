@@ -66,9 +66,27 @@ podman run --rm --network $network -e "DATABASE_URL=$databaseUrl" `
     localhost/smart-cafe-backend:dev python -m app.seed_demo live
 Assert-Podman
 
-podman run -d --name $api --network $network --network-alias backend `
-    -e "DATABASE_URL=$databaseUrl" -e DEMO_MODE=1 `
-    localhost/smart-cafe-backend:dev | Out-Null
+# Optional chatbot LLM settings come from continue-config.yaml (kept out of the image).
+$llmConfigPath = Join-Path $PSScriptRoot 'continue-config.yaml'
+$llmBase = ''
+$llmKey = ''
+$llmModel = ''
+if (Test-Path $llmConfigPath) {
+    $llmText = Get-Content $llmConfigPath -Raw
+    if ($llmText -match '(?m)^\s*apiBase:\s*(\S+)\s*$') { $llmBase = $Matches[1] }
+    if ($llmText -match '(?m)^\s*apiKey:\s*(\S+)\s*$') { $llmKey = $Matches[1] }
+    if ($llmText -match '(?m)^\s*model:\s*(\S+)\s*$') { $llmModel = $Matches[1] }
+}
+$apiArgs = @(
+    '-d', '--name', $api, '--network', $network, '--network-alias', 'backend',
+    '-e', "DATABASE_URL=$databaseUrl", '-e', 'DEMO_MODE=1'
+)
+if ($llmBase -and $llmModel) {
+    $apiArgs += @('-e', "CHATBOT_LLM_BASE_URL=$llmBase", '-e', "CHATBOT_LLM_MODEL=$llmModel")
+    if ($llmKey) { $apiArgs += @('-e', "CHATBOT_LLM_API_KEY=$llmKey") }
+}
+$apiArgs += 'localhost/smart-cafe-backend:dev'
+podman run @apiArgs | Out-Null
 Assert-Podman
 podman run -d --name $web --network $network -p "127.0.0.1:${Port}:8080" `
     localhost/smart-cafe-frontend:dev | Out-Null

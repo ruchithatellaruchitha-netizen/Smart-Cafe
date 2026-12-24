@@ -3,6 +3,7 @@ import { getSession, login, logout } from './api'
 import { LoginPage } from './pages/LoginPage'
 import { StaffPage } from './pages/StaffPage'
 import { StatusPage } from './pages/StatusPage'
+import { ChatbotPage } from './pages/ChatbotPage'
 
 const HOME_FOR_ROLE = { staff: '/staff', student: '/status' }
 
@@ -51,7 +52,7 @@ export default function App() {
     setSession(data)
     setSessionError(null)
     const user = data.user
-    const requested = path === '/status' || path === '/staff' ? path : null
+    const requested = path === '/status' || path === '/staff' || path === '/chatbot' ? path : null
     let target = requested || HOME_FOR_ROLE[user.role] || '/status'
     if (user.role === 'student' && target === '/staff') target = '/status'
     navigate(target, true)
@@ -83,8 +84,10 @@ export default function App() {
             : path === '/staff'
               ? 'Staff sign-in is required for the dashboard.'
               : path === '/status'
-                                  ? "Sign in to view today's cafeteria status."
-                : null
+                ? "Sign in to view today's cafeteria status."
+                : path === '/chatbot'
+                  ? 'Sign in to use the cafeteria chatbot.'
+                  : null
         }
       />
     )
@@ -92,6 +95,8 @@ export default function App() {
     content = <StatusPage />
   } else if (role === 'staff') {
     content = <StaffPage />
+  } else if (path === '/chatbot') {
+    content = <ChatbotPage />
   } else {
     content = <StatusPage />
   }
@@ -138,7 +143,31 @@ export default function App() {
                   </a>
                 </>
               )}
-              {role === 'student' && <span className="navbar__badge">Student · view only</span>}
+              {role === 'student' && (
+                <>
+                  <a
+                    href="/status"
+                    className={path === '/status' ? 'nav-link nav-link--active' : 'nav-link'}
+                    onClick={(e) => {
+                      e.preventDefault()
+                      navigate('/status')
+                    }}
+                  >
+                    Status
+                  </a>
+                  <a
+                    href="/chatbot"
+                    className={path === '/chatbot' ? 'nav-link nav-link--active' : 'nav-link'}
+                    onClick={(e) => {
+                      e.preventDefault()
+                      navigate('/chatbot')
+                    }}
+                  >
+                    Chatbot
+                  </a>
+                  <span className="navbar__badge">Student · view only</span>
+                </>
+              )}
               <span className="navbar__user">{session.user.displayName}</span>
               <button type="button" className="nav-logout" onClick={handleLogout}>Sign out</button>
             </nav>

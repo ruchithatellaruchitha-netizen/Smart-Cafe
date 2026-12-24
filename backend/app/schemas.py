@@ -46,3 +46,15 @@ class SeatingUpdate(BaseModel):
 
 class ClosureUpdate(BaseModel):
     closed: bool
+
+
+class ChatMessageRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=500)
+
+    @field_validator("message")
+    @classmethod
+    def clean_message(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Message cannot be blank")
+        return cleaned

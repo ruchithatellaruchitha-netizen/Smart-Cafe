@@ -93,6 +93,16 @@ export function getStatus() {
   return request('/api/status')
 }
 
+// ── Student chatbot ──────────────────────────────────────────────────
+
+export function getChatbotStatus() {
+  return request('/api/chatbot/status')
+}
+
+export function sendChatbotMessage(message) {
+  return request('/api/chatbot/message', { method: 'POST', body: { message } })
+}
+
 // ── Staff menu draft ─────────────────────────────────────────────────
 
 export function getDraftMenu() {

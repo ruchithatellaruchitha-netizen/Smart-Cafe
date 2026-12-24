@@ -4,7 +4,7 @@
 Implementation of TRD-2026-001 using React, FastAPI, MySQL, Alembic, and Podman.
 The current build covers the core pilot vertical slice: calculations, local
 sign-in, read-only student status, staff menu draft/publish, seating, closure,
-and three-button timing observations.
+three-button timing observations, and the student menu chatbot (TRD slice 6).
 
 ## Backend (`backend/app/`)
 
@@ -27,6 +27,8 @@ and three-button timing observations.
 | `GET /api/auth/session` | Authenticated | Current user and CSRF token |
 | `POST /api/auth/logout` | Authenticated + CSRF | Invalidates session |
 | `GET /api/status` | Student or staff | Closed state, independent waits, seating, published menu, `asOf` |
+| `GET /api/chatbot/status` | Student or staff | Today's published menu with freshness, `serviceDate`, `asOf`; never drafts or other dates |
+| `POST /api/chatbot/message` | Student or staff + CSRF | Read-only reply from today's published menu with session context; optional LLM phrasing with rule fallback |
 | `GET /api/staff/menu/draft` | Staff | Today's draft with Not yet confirmed state |
 | `POST /api/staff/menu/draft/copy-from-yesterday` | Staff + CSRF | Copies yesterday's published items; resets availability |
 | `POST /api/staff/menu/draft` | Staff + CSRF | Adds a draft item |
@@ -79,6 +81,10 @@ and three-button timing observations.
   draft editor with add, edit, remove, availability select, and publish.
   Success messages appear only after the server confirms a save; failed saves
   keep the prior confirmed state and show an error.
+- **Chatbot:** `ChatbotPage` at `/chatbot` for students. It shows today's published
+  menu with confirmation times, the no-menu message, a conversation thread, a
+  send-error state with retry, and a read-only note. Replies come from the
+  backend (`app/chatbot.py` rules; optional LLM phrasing from `app/llm.py`).
 - **Layout:** responsive down to a 375 CSS-pixel viewport without horizontal scroll.
 - **Removed:** the old observer page and placeholder local-storage role hook are
   gone.
@@ -91,6 +97,13 @@ and three-button timing observations.
   copy/edit/remove/publish, observation sequence, independent expiry, seating,
   closure, schedule precedence, and read-only enforcement with an in-memory
   SQLite test database and fake clock.
+
+- `backend/app/tests/test_chatbot.py`: chatbot auth, published-only menu, stale
+  items, no-menu reply, menu and follow-up context, ambiguity prompt, sold-out
+  alternatives, policy states, read-only check, LLM use, and LLM fallback.
+  The LLM endpoint configuration is `CHATBOT_LLM_BASE_URL`, `CHATBOT_LLM_MODEL`,
+  and `CHATBOT_LLM_API_KEY`; `Start-Podman.ps1` fills them from
+  `continue-config.yaml` when that file exists.
 
 Run:
 
