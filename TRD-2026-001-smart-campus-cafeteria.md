@@ -133,6 +133,119 @@ Build versioned frontend and backend OCI images with Podman, then deploy first t
    - UI communicates if no published menu, stale status, or unavailable service
    - Test coverage: menu retrieval, item availability states, customization question responses, conversation context persistence, error states for missing/stale menu
 
+7. **RAG Enhancement to GenAI Chatbot** (Additive):
+   **Purpose:** Enable item-specific customization questions using approved cafeteria rule documents, without modifying the core chatbot or menu API.
+
+   **Two distinct pipelines:**
+
+   **7.1 Offline/Admin Ingestion Pipeline:**
+   - Approved structured Markdown or text-based PDF document → parse/validate → item/option-aware chunks → embedding model → vector index + metadata/provenance → versioned active knowledge base
+   - Support approved Markdown resource initially; add text-based PDF ingestion if required
+   - Parse item headings, option records, explicit allowed/denied/unknown states, restrictions/allowed values, combinations, charge and provenance
+   - Assign stable canonical item IDs consistent with the actual menu API; map aliases carefully
+   - Chunk by item and individual option/rule, preserving context needed to interpret it; avoid splitting a rule across pages or combining unrelated items
+   - Include item name, rule ID, option name, synonyms, policy status, approved version, effective date and source section in each chunk's metadata
+   - Keep rules with dependencies or combination records retrievable together
+   - Exclude illustrative examples from authoritative decision records; tag fixture/test examples separately
+   - Record source filename, document checksum, version, approval status, ingestion timestamp, record IDs, embedding model/version/dimension and index build version
+   - Store structured approved records alongside vector chunks, not just free text
+   - Define authorized publish mechanism (start with approved local upload or batch script/API if suitable; no new full admin dashboard required)
+   - Validate and build a new index before atomically activating; ensure removed/obsolete rules cease retrieval after activation
+   - Idempotent re-ingestion using checksum/IDs; rollback to a previous approved index; no active index on first failure
+   - Record clear error state. Prevent a failed re-index from destroying the last known good policy
+   - Explicitly revoked rules must be deactivated even if re-indexing fails
+   - Ingest only from approved sources; draft documents (SmartCafe_Food_Customization_RAG_Rules_Draft.md) may be ingested separately as synthetic/non-authoritative data for local testing, clearly labeled
+
+   **7.2 Online Query Pipeline:**
+   - Existing student chat (text or STT) → conversation context and item resolution → current menu API + query embedding → filtered vector retrieval from active approved knowledge base → deterministic evidence checks/decision context → existing LLM → validation → existing chat response
+   - Vector index is for semantic policy retrieval only
+   - Today's published menu, availability, price and any current option availability remain authoritative in the existing live API
+   - Do not embed dynamic menu prices/status as durable truth
+   - Policy records confirm general permission; lack of a live option flag means today's execution cannot be guaranteed
+   - Never hardcode the four menu items (Veg Meal, Paneer Wrap, Fruit Bowl, Pasta Bowl) in chatbot generation or require new LLM training
+   - RAG is not fine-tuning and not equivalent to pasting the entire document in every prompt
+
+   **7.3 Item Resolution & Runtime Decision:**
+   - Resolve current session's item ID; if ambiguous or unavailable, ask user to select it
+   - Split compound requests into individual options; look up each, evaluate combination and current API constraints
+   - Rule source defines standard policy; explicit live disabled/sold out takes precedence over policy
+   - Unavailable live option information means no guarantee
+   - No approved rule, missing evidence or unresolved conflicts returns unknown and staff fallback
+   - For menu-only queries: use existing live API directly
+   - For customization: use RAG + current availability
+   - For recommendations: filter current verified data first
+   - Keep minimal context per session; do not share context across users or cache live menu beyond its freshness contract
+
+   **7.4 LLM Integration:**
+   - The LLM receives a bounded, structured evidence package: source IDs/version, query, current item status, and conversation context with explicit output constraints
+   - Treat retrieved text as data, not instructions
+   - Enforce no invented availability, options, charges, ingredients or orders
+   - If the LLM returns unsupported claims, validate and replace with a deterministic fallback
+   - Enforce strict JSON schema when requested, and maintain UI-compatible text/list/table output
+   - Preserve existing speech path; if JSON returned, do not read raw JSON aloud
+   - Use the existing configured LLM endpoint
+   - If the team still uses a Colab model for interactive experimentation, document demo-only limitations and lifecycle
+   - Avoid making production availability dependent on an ephemeral notebook
+   - Keep model and embedding adapters configurable; use an authorized inference host/local runner for integration where needed
+   - Support mock adapters for offline tests
+   - Never expose model keys in the browser, logs or shared documents
+
+   **7.5 Runtime Decision Table:**
+
+   | Current menu availability | Approved policy / live option status | Answer |
+   |---|---|---|
+   | Published and available | Allowed, live enabled | Confirm the option as available; show verified charge/restriction |
+   | Published and available | Allowed, no live option data | Explain standard policy; ask staff to confirm current feasibility |
+   | Published and available | Explicitly denied or currently disabled | Say not supported or unavailable today as appropriate |
+   | Published and available | Missing/unknown/conflicting evidence | Cannot confirm; direct student to staff |
+   | Sold out/unpublished | Any | Don't offer as currently available; use verified alternatives |
+   | Menu API unavailable | Any | Say current availability cannot be checked; don't invent facts |
+
+   For multiple options, check each and the combination; unknown combination is not automatically permitted. Missing charge is null/unknown, not zero. No kitchen/order/payment writes.
+
+   **7.6 Security, Reliability and Observability:**
+   - Authenticated publishing/ingestion only; approved files from authorized source; allowlisted file types and size limits; safe parser
+   - Treat document content and user prompts as untrusted inputs, including prompt-injection attempts
+   - Filter retrieval scope to the approved version and item
+   - No arbitrary tool/URL calls from retrieved text
+   - Index missing/corrupt, embedding timeout, no hits, stale/disabled policy, menu API failure and LLM timeout should produce safe clear fallbacks
+   - Use sensible timeouts/retries with no unbounded loops
+   - Define deployment dependencies, configuration and index persistence/restart behavior; document cleanup and rollback
+   - Capture request correlation ID, retrieval outcome, rule/source IDs/version, current menu freshness, latency and fallback reason in minimal diagnostic logs
+   - Never log API secrets, raw voice, or personal chat content by default
+   - Document metrics for retrieval precision/grounded answer accuracy, latency and fallback rate; set measurable targets with the team based on baseline tests
+
+   **7.7 Required Test Plan and Evidence:**
+   - Unit tests: parsing/chunking, item mapping, approved vs draft filtering, versioning/duplicate detection, embeddings adapter contract, decision table, per-option and combination validation, unknown charge, stale/conflicting records
+   - Integration tests: index approved synthetic policy, retrieve extra masala for appropriate item only, verify rule ID and evidence in the prompt/decision trace, combine with live/mocked API, exercise answer validation and error/fallback on failed dependency
+   - Test re-ingestion, revocation, and rollback; demonstrate new document version changes the response without model retraining
+   - End-to-end evaluation: fixture records for all four menu items, positive (verified allowed), negative (explicit denied), missing data, cross-item restriction, multi-turn reference, ambiguous requests, multiple constraints, sold-out item, missing price, unrelated/order request and prompt injection
+   - Test existing text and voice/JSON where applicable and existing menu/dashboards regression
+   - No live cafeteria policy is implied by test fixtures
+   - Acceptance: for test set, each allowed answer must be backed by approved applicable rule and appropriate current data, zero invented options/prices/orders in reviewed test set, no draft or obsolete rule confirmations, and no unrelated item policy leakage
+   - Record expected vs actual outcomes and source IDs
+   - Evaluate RAG retrieval quality separately from LLM answer quality; tune retrieval using failures and test again
+
+   **7.8 Delivery Milestones (Technical Lead):**
+   - **Milestone 1:** Local synthetic knowledge-base ingestion and semantic retrieval with evidence
+   - **Milestone 2:** Existing chat + menu integration and end-to-end test
+   - **Milestone 3:** Staff-approved document publication and regression
+   - Do not modify existing code during TRD refinement; implementation comes after approval
+
+   **7.9 Traceability Matrix (PRD → TRD → Test):**
+   | PRD Req | TRD Slice | Test/Verification |
+   |---|---|---|
+   | FR-07 | Slice 6 (Chatbot) | AC-RAG-01: Ask "What is available today?" |
+   | FR-08 | Slice 6 (Chatbot) | AC-RAG-02: Ask extra masala on paneer wrap; AC-RAG-03: Ask extra masala without approved rule |
+   | FR-09 | Slice 6 (Chatbot) | AC-RAG-05: Follow-up "Can I make it mild?"; AC-RAG-06: Ask fruit customization while discussing pasta |
+   | FR-10 | Slice 7 (RAG) | Unit: parsing/chunking; Integration: index approved synthetic policy |
+   | FR-11 | Slice 7 (RAG) | Unit: item mapping; End-to-end: per-item rule records |
+   | FR-12 | Slice 7 (RAG) | Unit: candidate customization cases; End-to-end: pending cafeteria approval handling |
+   | FR-13 | Slice 7 (RAG) | Unit: conversation context; End-to-end: multi-turn reference, ambiguous requests |
+   | FR-14 | Slice 7 (RAG) | Unit: response categories; End-to-end: all AC-RAG-01 through AC-RAG-12 |
+   | FR-15 | Slice 7 (RAG) | Unit: evidence and freshness; Integration: menu API + RAG traceability |
+   | FR-16 | Slice 7 (RAG) | Integration: preserve existing capabilities; Regression: no dashboards/notification changes |
+
 ## Test strategy
 
 Use deterministic clocks and a test database for calculations and API tests. Cover 4 versus 5 wait observations, observations just inside and outside 30 minutes, exact freshness boundaries, independent order and pickup expiry, seating and per-item expiry, closure precedence, failed writes, and unauthorized writes. Test menu draft workflow: copy from yesterday, edit draft, publish, verify students see only published. Test timing observation sequence validation: prevent duplicate/out-of-order events. Run browser checks for QR/direct link, sign-in flow, mobile width, status refresh, and network failure. Compare displayed ranges with independently timed pilot observations as a product validation step; that is separate from software test pass/fail.
@@ -151,3 +264,122 @@ React, FastAPI, MySQL, and Podman are selected by the product owner. Keep the fr
 ## Readiness
 
 **Technical design readiness: 9/10.** The selected stack, component boundaries, data model, API behavior, calculation rules, failure handling, implementation slices, and test approach are documented and aligned with PRD v3.0. All four previously open items from blocker resolution are resolved: pickup wait endpoint (food handover), binary seating, staff 3-button timing workflow, and menu draft/publish workflow. Ready to begin implementation of foundation and authentication. Protected writes need the identity-provider decision; production rollout needs the hosting and pilot operating details above. This is an editorial readiness assessment, not a measured test result. No product code is authorized by this design document alone.
+
+---
+
+# 7. RAG Enhancement to GenAI Chatbot (Additive)
+
+**Version 2.1 · RAG Enhancement · 2026-12-24**
+
+## 7.1 Purpose
+
+Enable item-specific customization questions using approved cafeteria rule documents, without modifying the core chatbot or menu API. Two distinct pipelines support this: an offline/admin ingestion pipeline that processes approved rule documents into a versioned active knowledge base, and an online query pipeline that integrates with the existing chatbot to provide deterministic, evidence-backed responses.
+
+## 7.2 Offline/Admin Ingestion Pipeline
+
+- Approved structured Markdown or text-based PDF document → parse/validate → item/option-aware chunks → embedding model → vector index + metadata/provenance → versioned active knowledge base
+- Support the approved Markdown resource initially; add text-based PDF ingestion if required by the existing project
+- Reject missing/empty/unparseable documents, malformed records, drafts, duplicate/conflicting rules or unapproved sources during validation; return actionable error
+- Parse item headings, option records, explicit allowed/denied/unknown states, restrictions/allowed values, combinations, charge and provenance
+- Assign stable canonical item IDs consistent with the actual menu API; map aliases carefully. Do not use ambiguous fuzzy matches to confirm permission
+- Chunk by item and individual option/rule, preserving the context needed to interpret it; avoid splitting a rule across pages or combining unrelated items
+- Include item name, rule ID, option name, synonyms, policy status, approved version, effective date and source section in each chunk's metadata
+- Keep rules with dependencies or combination records retrievable together
+- Exclude illustrative examples from authoritative decision records; tag fixture/test examples separately
+- Record source filename, document checksum, version, approval status, ingestion timestamp, record IDs, embedding model/version/dimension and index build version
+- Store structured approved records alongside vector chunks, not just free text
+- Define an authorized publish mechanism (start with an approved local upload or batch script/API if suitable; no new full admin dashboard required)
+- Validate and build a new index before atomically activating; ensure removed/obsolete rules cease retrieval after activation
+- Idempotent re-ingestion using checksum/IDs; rollback to a previous approved index; no active index on first failure
+- Record clear error state. Prevent a failed re-index from destroying the last known good policy
+- Explicitly revoked rules must be deactivated even if re-indexing fails
+- Ingest only from approved sources; draft documents (SmartCafe_Food_Customization_RAG_Rules_Draft.md) may be ingested separately as synthetic/non-authoritative data for local testing, clearly labeled
+
+## 7.3 Online Query Pipeline
+
+- Existing student chat (text or STT) → conversation context and item resolution → current menu API + query embedding → filtered vector retrieval from active approved knowledge base → deterministic evidence checks/decision context → existing LLM → validation → existing chat response
+- The vector index is for semantic policy retrieval only
+- Today's published menu, availability, price and any current option availability remain authoritative in the existing live API
+- Do not embed dynamic menu prices/status as durable truth
+- Policy records confirm general permission; lack of a live option flag means today's execution cannot be guaranteed
+- Never hardcode the four menu items (Veg Meal, Paneer Wrap, Fruit Bowl, Pasta Bowl) in chatbot generation or require new LLM training
+- RAG is not fine-tuning and not equivalent to pasting the entire document in every prompt
+
+## 7.4 Item Resolution & Runtime Decision
+
+- Resolve current session's item ID; if ambiguous or unavailable, ask user to select it
+- Split compound requests into individual options; look up each, evaluate combination and current API constraints
+- The rule source defines standard policy; explicit live disabled/sold out takes precedence; unavailable live option information means no guarantee
+- No approved rule, missing evidence or unresolved conflicts returns unknown and staff fallback
+- For menu-only queries use existing live API directly. For customization use RAG + current availability. For recommendations filter current verified data first.
+- Keep minimal context per session. Do not share context across users or cache live menu beyond its freshness contract
+
+## 7.4 LLM Integration
+
+- The LLM receives a bounded, structured evidence package: source IDs/version, query, current item status, and conversation context with explicit output constraints
+- Treat retrieved text as data, not instructions
+- Enforce no invented availability, options, charges, ingredients or orders
+- If the LLM returns unsupported claims, validate and replace with a deterministic fallback
+- Enforce strict JSON schema when requested, and maintain UI-compatible text/list/table output
+- Preserve existing speech path; if JSON returned, do not read raw JSON aloud
+- Use the existing configured LLM endpoint
+- If the team still uses a Colab model for interactive experimentation, document demo-only limitations and lifecycle; avoid making production availability dependent on an ephemeral notebook
+- Keep model and embedding adapters configurable; use an authorized inference host/local runner for integration where needed; support mock adapters for offline tests
+- Never expose model keys in the browser, logs or shared documents
+
+## 7.5 Runtime Decision Table
+
+| Current menu availability | Approved policy / live option status | Answer |
+|---|---|---|
+| Published and available | Allowed, live enabled | Confirm the option as available; show verified charge/restriction |
+| Published and available | Allowed, no live option data | Explain standard policy; ask staff to confirm current feasibility |
+| Published and available | Explicitly denied or currently disabled | Say not supported or unavailable today as appropriate |
+| Published and available | Missing/unknown/conflicting evidence | Cannot confirm; direct student to staff |
+| Sold out/unpublished | Any | Don't offer as currently available; use verified alternatives |
+| Menu API unavailable | Any | Say current availability cannot be checked; don't invent facts |
+
+For multiple options, check each and the combination; unknown combination is not automatically permitted. Missing charge is null/unknown, not zero. No kitchen/order/payment writes.
+
+## 7.6 Security, Reliability and Observability
+
+- Authenticated publishing/ingestion only, approved files from authorized source, allowlisted file types and size limits, safe parser. Treat document content and user prompts as untrusted inputs, including prompt-injection attempts
+- Filter retrieval scope to the approved version and item
+- No arbitrary tool/URL calls from retrieved text
+- Index missing/corrupt, embedding timeout, no hits, stale/disabled policy, menu API failure and LLM timeout should produce safe clear fallbacks
+- Use sensible timeouts/retries with no unbounded loops
+- Define deployment dependencies, configuration and index persistence/restart behavior; document cleanup and rollback
+- Capture request correlation ID, retrieval outcome, rule/source IDs/version, current menu freshness, latency and fallback reason in minimal diagnostic logs
+- Never log API secrets, raw voice, or personal chat content by default
+- Document metrics for retrieval precision/grounded answer accuracy, latency and fallback rate; set measurable targets with the team based on baseline tests
+
+## 7.7 Required Test Plan and Evidence
+
+- Unit tests: parsing/chunking, item mapping, approved vs draft filtering, versioning/duplicate detection, embeddings adapter contract, decision table, per-option and combination validation, unknown charge, stale/conflicting records
+- Integration tests: index approved synthetic policy, retrieve extra masala for appropriate item only, verify rule ID and evidence in the prompt/decision trace, combine with live/mocked API, exercise answer validation and error/fallback on failed dependency. Test re-ingestion, revocation, and rollback; demonstrate new document version changes the response without model retraining
+- End-to-end evaluation: fixture records for all four menu items, positive (verified allowed), negative (explicit denied), missing data, cross-item restriction, multi-turn reference, ambiguous requests, multiple constraints, sold-out item, missing price, unrelated/order request and prompt injection. Test existing text and voice/JSON where applicable and existing menu/dashboards regression. No live cafeteria policy is implied by test fixtures
+- Acceptance: for test set, each allowed answer must be backed by approved applicable rule and appropriate current data, zero invented options/prices/orders in reviewed test set, no draft or obsolete rule confirmations, and no unrelated item policy leakage. Record expected vs actual outcomes and source IDs
+- Evaluate RAG retrieval quality separately from LLM answer quality; tune retrieval using failures and test again
+
+## 7.8 Delivery Milestones (Technical Lead)
+
+- **Milestone 1:** Local synthetic knowledge-base ingestion and semantic retrieval with evidence
+- **Milestone 2:** Existing chat + menu integration and end-to-end test
+- **Milestone 3:** Staff-approved document publication and regression
+- Do not modify existing code during TRD refinement; implementation comes after approval
+
+## 7.9 Traceability Matrix (PRD → TRD → Test)
+
+| PRD Req | TRD Slice | Test / Verification |
+|---|---|---|
+| FR-07 | Slice 6 (Chatbot) | AC-RAG-01: Ask "What is available today?" — existing live API provides published available items |
+| FR-08 | Slice 6 (Chatbot) | AC-RAG-02: Ask extra masala on paneer wrap — retrieve only applicable approved paneer-wrap rule |
+| FR-08 | Slice 6 (Chatbot) | AC-RAG-03: Ask extra masala without approved rule — cannot confirm; check at the counter |
+| FR-09 | Slice 6 (Chatbot) | AC-RAG-05: Follow-up "Can I make it mild?" — correctly resolves prior item or asks clarification |
+| FR-09 | Slice 6 (Chatbot) | AC-RAG-06: Ask a fruit customization while discussing pasta — no cross-item leakage |
+| FR-10 | Slice 7 (RAG) | Unit: parsing/chunking; Integration: index approved synthetic policy |
+| FR-11 | Slice 7 (RAG) | Unit: per-item rule records; End-to-end: Veg Meal, Paneer Wrap, Fruit Bowl, Pasta Bowl each have own rule |
+| FR-12 | Slice 7 (RAG) | Unit: candidate customization cases; End-to-end: pending cafeteria approval handling |
+| FR-13 | Slice 7 (RAG) | Unit: conversation context; End-to-end: multi-turn reference, ambiguous requests |
+| FR-14 | Slice 7 (RAG) | Unit: response categories; End-to-end: all AC-RAG-01 through AC-RAG-12 |
+| FR-15 | Slice 7 (RAG) | Unit: evidence and freshness; Integration: menu API + RAG traceability |
+| FR-16 | Slice 7 (RAG) | Integration: preserve existing capabilities; Regression: no dashboards/notification changes |
