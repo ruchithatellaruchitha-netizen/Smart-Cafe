@@ -1,0 +1,26 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+    "model":  "kaggle/kaggle-coder",
+    "provider":  {
+                     "kaggle":  {
+                                    "models":  {
+                                                   "kaggle-coder":  {
+                                                                        "limit":  {
+                                                                                      "output":  2048,
+                                                                                      "context":  16384
+                                                                                  },
+                                                                        "name":  "Kaggle Qwen Coder"
+                                                                    }
+                                               },
+                                    "name":  "Kaggle",
+                                    "options":  {
+                                                    "baseURL":  "https://auction-thumb-action.ngrok-free.dev/v1",
+                                                    "headers":  {
+                                                                    "ngrok-skip-browser-warning":  "true"
+                                                                },
+                                                    "apiKey":  "{env:KAGGLE_LLM_API_KEY}"
+                                                },
+                                    "npm":  "@ai-sdk/openai-compatible"
+                                }
+                 }
+}
